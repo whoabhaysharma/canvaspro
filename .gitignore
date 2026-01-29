@@ -12,6 +12,9 @@
 
 # testing
 /coverage
+/functions/.firebase
+/functions/node_modules/
+/functions/.env
 
 # next.js
 /.next/
