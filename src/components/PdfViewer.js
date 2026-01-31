@@ -55,6 +55,7 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
             // Our slider is 0-200, default 100. So (val - 100).
             blurRadius={patch.blur ?? 0}
             noise={patch.noise ?? 0}
+            imageSmoothingEnabled={false} // Disable smoothing for crisp rendering
 
             onDragEnd={(e) => {
                 onChange({
@@ -87,6 +88,7 @@ export default function CanvasPdfEditor() {
     const [file, setFile] = useState(null);
     const [numPages, setNumPages] = useState(0);
     const [pageCanvases, setPageCanvases] = useState({}); // Stores rendered PDF canvases { pageNum: canvas }
+    const [pageOrder, setPageOrder] = useState([]); // Custom page ordering [1, 2, 3, ...]
 
     // Stage State
     const [stage, setStage] = useState({ scale: 0.8, x: 100, y: 100 });
@@ -95,6 +97,10 @@ export default function CanvasPdfEditor() {
     const [patches, setPatches] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
     const [tool, setTool] = useState('select'); // 'select', 'hand', 'area-select'
+
+    // Page drag state
+    const [draggedPageId, setDraggedPageId] = useState(null);
+    const [draggedPagePos, setDraggedPagePos] = useState(null);
 
     // Selection Rect State
     const [selectionRect, setSelectionRect] = useState(null); // { x, y, width, height }
@@ -106,6 +112,13 @@ export default function CanvasPdfEditor() {
 
     const stageRef = useRef(null);
     const transformerRef = useRef(null);
+
+    // Initialize page order when PDF loads
+    useEffect(() => {
+        if (numPages > 0) {
+            setPageOrder(Array.from({ length: numPages }, (_, i) => i + 1));
+        }
+    }, [numPages]);
 
     // Resize handling
     useEffect(() => {
@@ -215,44 +228,48 @@ export default function CanvasPdfEditor() {
     };
 
     const captureSelection = async (rect) => {
-        // Need to identify which page is under this rect.
-        // Similar to previous logic, we iterate pages and check overlap.
-        let currentY = 0;
-        const spacing = 40;
+        // Identify which page is under this rect in horizontal layout
+        let currentX = 0;
+        const spacing = 60; // Horizontal spacing
 
-        // Sort Pages
-        const sortedPageNums = Object.keys(pageCanvases).sort((a, b) => Number(a) - Number(b));
-
-        for (const pNum of sortedPageNums) {
+        // Iterate pages in order
+        for (let i = 0; i < pageOrder.length; i++) {
+            const pNum = pageOrder[i];
             const cvs = pageCanvases[pNum];
             if (!cvs) continue;
 
-            const pageYStart = currentY;
-            const pageYEnd = currentY + cvs.height;
+            const pageXStart = currentX;
+            const pageXEnd = currentX + cvs.width;
 
-            // Check if rect starts within this page vertically
-            // Simplifying assumption: selection is within one page.
-            if (rect.y >= pageYStart && rect.y <= pageYEnd) {
+            // Check if rect starts within this page horizontally
+            if (rect.x >= pageXStart && rect.x <= pageXEnd) {
                 // Found Page
-                const relativeY = rect.y - pageYStart;
+                const relativeX = rect.x - pageXStart;
 
-                // Capture from source canvas
+                // Capture from source canvas at full quality
                 const tempCanvas = document.createElement('canvas');
                 tempCanvas.width = rect.width;
                 tempCanvas.height = rect.height;
-                const ctx = tempCanvas.getContext('2d');
+                const ctx = tempCanvas.getContext('2d', {
+                    alpha: true,
+                    willReadFrequently: false
+                });
 
-                // Draw clipped
-                ctx.drawImage(cvs, rect.x, relativeY, rect.width, rect.height, 0, 0, rect.width, rect.height);
+                // Disable image smoothing for crisp capture
+                ctx.imageSmoothingEnabled = false;
 
+                // Draw clipped region from source canvas
+                ctx.drawImage(cvs, relativeX, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+
+                // Use PNG for lossless quality
                 setPendingSelection({
                     pageNum: Number(pNum),
-                    rect: { ...rect, y: relativeY }, // Store page-relative Y
-                    imageData: tempCanvas.toDataURL()
+                    rect: { ...rect, x: relativeX }, // Store page-relative X
+                    imageData: tempCanvas.toDataURL('image/png', 1.0) // PNG at max quality
                 });
                 break;
             }
-            currentY += cvs.height + spacing;
+            currentX += cvs.width + spacing;
         }
     };
 
@@ -339,6 +356,7 @@ export default function CanvasPdfEditor() {
                 </div>
             </div>
 
+
             <div className="flex-1 relative bg-[#1a1a1a]">
                 <Stage
                     width={stageSize.width}
@@ -356,28 +374,74 @@ export default function CanvasPdfEditor() {
                     className="bg-[#0f0f0f]"
                 >
                     <Layer>
-                        {/* PDF Pages Stack */}
+                        {/* PDF Pages - Horizontal Layout - Draggable for Reordering */}
                         <Group>
-                            {Object.keys(pageCanvases)
-                                .sort((a, b) => Number(a) - Number(b))
-                                .map((pageNum, index) => {
-                                    const cvs = pageCanvases[pageNum];
-                                    // Calculate Y offset based on previous pages
-                                    let yOffset = 0;
-                                    for (let i = 1; i < Number(pageNum); i++) {
-                                        if (pageCanvases[i]) yOffset += pageCanvases[i].height + 40; // 40px spacing
-                                    }
+                            {pageOrder.map((pageNum, index) => {
+                                const cvs = pageCanvases[pageNum];
+                                if (!cvs) return null;
 
-                                    return (
-                                        <KonvaImage
-                                            key={pageNum}
-                                            image={cvs}
-                                            y={yOffset}
-                                            shadowColor="black" shadowBlur={20} shadowOpacity={0.3}
-                                        />
-                                    )
-                                })
-                            }
+                                // Calculate X offset based on previous pages in order
+                                let xOffset = 0;
+                                for (let i = 0; i < index; i++) {
+                                    const prevPageNum = pageOrder[i];
+                                    if (pageCanvases[prevPageNum]) {
+                                        xOffset += pageCanvases[prevPageNum].width + 60; // 60px horizontal spacing
+                                    }
+                                }
+
+                                return (
+                                    <KonvaImage
+                                        key={pageNum}
+                                        image={cvs}
+                                        x={xOffset}
+                                        y={0}
+                                        draggable={tool === 'select'} // Only draggable in select mode
+                                        shadowColor="black"
+                                        shadowBlur={20}
+                                        shadowOpacity={0.3}
+                                        onDragStart={() => {
+                                            setDraggedPageId(pageNum);
+                                        }}
+                                        onDragMove={(e) => {
+                                            setDraggedPagePos(e.target.x());
+                                        }}
+                                        onDragEnd={(e) => {
+                                            const dragX = e.target.x();
+
+                                            // Calculate which position this should be in based on X coordinate
+                                            let targetIndex = 0;
+                                            let cumulativeX = 0;
+
+                                            for (let i = 0; i < pageOrder.length; i++) {
+                                                const pNum = pageOrder[i];
+                                                if (pageCanvases[pNum]) {
+                                                    const pageWidth = pageCanvases[pNum].width;
+                                                    const pageMidpoint = cumulativeX + pageWidth / 2;
+
+                                                    if (dragX < pageMidpoint) {
+                                                        targetIndex = i;
+                                                        break;
+                                                    }
+                                                    cumulativeX += pageWidth + 60;
+                                                    targetIndex = i + 1;
+                                                }
+                                            }
+
+                                            // Reorder pages
+                                            const currentIndex = pageOrder.indexOf(pageNum);
+                                            if (currentIndex !== targetIndex) {
+                                                const newOrder = [...pageOrder];
+                                                newOrder.splice(currentIndex, 1);
+                                                newOrder.splice(targetIndex, 0, pageNum);
+                                                setPageOrder(newOrder);
+                                            }
+
+                                            setDraggedPageId(null);
+                                            setDraggedPagePos(null);
+                                        }}
+                                    />
+                                );
+                            })}
                         </Group>
 
                         {/* Patches */}
@@ -452,6 +516,7 @@ export default function CanvasPdfEditor() {
         </div>
     );
 }
+
 
 // Side Components
 function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
