@@ -256,9 +256,13 @@ export default function CanvasPdfEditor() {
         if (!pendingSelection) return;
         setIsGenerating(true);
         try {
-            const call = httpsCallable(functions, 'generateImage');
-            const res = await call({ image: pendingSelection.imageData, prompt });
-            const dataUrl = `data:${res.data.mimeType};base64,${res.data.image}`;
+            // DEBUG MODE: Bypass API call
+            // const call = httpsCallable(functions, 'generateImage');
+            // const res = await call({ image: pendingSelection.imageData, prompt });
+            // const dataUrl = `data:${res.data.mimeType};base64,${res.data.image}`;
+
+            // USE LOCAL IMAGE DIRECTLY
+            const dataUrl = pendingSelection.imageData;
 
             // Calculate absolute Y for the new patch (which is page-relative + pageY)
             // Wait, our Konva world is continuous vertical stack.
