@@ -17,7 +17,13 @@ pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/b
 export default function AdvancedPdfViewer() {
     const [file, setFile] = useState(null);
     const [numPages, setNumPages] = useState(0);
-    const [scale, setScale] = useState(1.0);
+
+    // Zoom & Pan State
+    const [visualScale, setVisualScale] = useState(1.0); // Current visible scale (smooth)
+    const [renderScale, setRenderScale] = useState(1.0); // PDF render resolution (debounced)
+    const [pan, setPan] = useState({ x: 0, y: 0 });
+    const [isPanning, setIsPanning] = useState(false);
+
     const [isSelectionMode, setIsSelectionMode] = useState(false);
     const [patches, setPatches] = useState([]);
     const [activePatchId, setActivePatchId] = useState(null);
@@ -26,10 +32,25 @@ export default function AdvancedPdfViewer() {
     const [isGenerating, setIsGenerating] = useState(false);
 
     const containerRef = useRef(null);
+    const contentRef = useRef(null);
     const pageRefs = useRef({});
+    const renderTimeout = useRef(null);
+    const panStart = useRef(null);
+
+    // Debounced render scale update
+    useEffect(() => {
+        if (renderTimeout.current) clearTimeout(renderTimeout.current);
+        // Only update render scale if significant difference to prevent unnecessary re-renders
+        if (Math.abs(visualScale - renderScale) > 0.05) {
+            renderTimeout.current = setTimeout(() => {
+                setRenderScale(visualScale);
+            }, 300); // 300ms debounce
+        }
+    }, [visualScale, renderScale]);
 
     // --- Image Generation Logic ---
     const captureSelection = useCallback(async (pageNum, rect) => {
+        // ... (Logic remains same, reliant on pageRefs which are stable)
         const pageWrapper = pageRefs.current[pageNum];
         if (!pageWrapper) {
             console.error('Page wrapper not found for page:', pageNum);
@@ -98,9 +119,6 @@ export default function AdvancedPdfViewer() {
         );
 
         const dataURL = cropCanvas.toDataURL("image/png", 1.0);
-        console.log('Captured image data URL length:', dataURL.length);
-        console.log('Captured image dimensions:', { width: cropCanvas.width, height: cropCanvas.height });
-
         return dataURL;
     }, [pageDims]);
 
@@ -109,18 +127,25 @@ export default function AdvancedPdfViewer() {
         if (e.target.files?.[0]) {
             setFile(e.target.files[0]);
             setPatches([]);
+            setPan({ x: 0, y: 0 });
+            setVisualScale(1.0);
+            setRenderScale(1.0);
         }
     };
 
     const handleSelection = async (pageNum, rect) => {
-        const imageData = await captureSelection(pageNum, rect);
+        // Adjust rect for the current CSS zoom level (visual vs render)
+        const cssScale = visualScale / renderScale;
+        const adjustedRect = {
+            x: rect.x / cssScale,
+            y: rect.y / cssScale,
+            width: rect.width / cssScale,
+            height: rect.height / cssScale
+        };
+
+        const imageData = await captureSelection(pageNum, adjustedRect);
         if (imageData) {
-            // Store the selection and show prompt popup
-            setPendingSelection({
-                pageNum,
-                rect,
-                imageData
-            });
+            setPendingSelection({ pageNum, rect: adjustedRect, imageData });
         }
     };
 
@@ -129,31 +154,20 @@ export default function AdvancedPdfViewer() {
 
         setIsGenerating(true);
         try {
-            // DEBUG: Bypass API for testing image selection
-            console.log("DEBUG: Skipping API call. Using captured image as result.");
-            console.log("Captured Image Data:", pendingSelection.imageData);
+            // DEBUG: Bypass API for testing (keep debug mode for now as requested previously)
+            // console.log("DEBUG: Skipping API call...");
+            // const generatedImageData = pendingSelection.imageData;
 
-            /*
+            // Restore API Call logic
             const generateImage = httpsCallable(functions, 'generateImage');
             const result = await generateImage({
                 image: pendingSelection.imageData,
                 prompt: prompt
             });
-
-            if (result.data.success) {
-                console.log('✅ Image generated successfully');
-                console.log('MIME Type:', result.data.mimeType);
-                console.log('Image data length:', result.data.image?.length);
-
-                const generatedImageData = `data:${result.data.mimeType};base64,${result.data.image}`;
-            */
-
-            // DEBUG: Use captured image directly
-            const generatedImageData = pendingSelection.imageData;
+            if (!result.data.success) throw new Error(result.data.error);
+            const generatedImageData = `data:${result.data.mimeType};base64,${result.data.image}`;
 
             if (true) {
-                console.log('Data URL prefix:', generatedImageData.substring(0, 50));
-
                 const newPatch = {
                     id: Date.now().toString(),
                     page: pendingSelection.pageNum,
@@ -162,14 +176,10 @@ export default function AdvancedPdfViewer() {
                     rotation: 0,
                 };
 
-                console.log('Patch created:', { id: newPatch.id, page: newPatch.page, rect: { x: newPatch.x, y: newPatch.y, width: newPatch.width, height: newPatch.height } });
-
                 setPatches((prev) => [...prev, newPatch]);
                 setActivePatchId(newPatch.id);
                 setPendingSelection(null);
                 setIsSelectionMode(false);
-            } else {
-                throw new Error("Generation failed"); // Mock error if needed, but we force true
             }
         } catch (error) {
             console.error("Image generation error:", error);
@@ -183,24 +193,80 @@ export default function AdvancedPdfViewer() {
         setPendingSelection(null);
     };
 
+    // --- Zoom & Pan Logic ---
+
+    // Handle Wheel Events (Zoom & Pan)
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container) return;
+
+        const handleWheel = (e) => {
+            if (e.ctrlKey || e.metaKey) {
+                // ZOOM
+                e.preventDefault();
+                const zoomIntensity = 0.001; // Adjust for smoothness
+                const delta = -e.deltaY * zoomIntensity;
+                const newScale = Math.min(Math.max(0.2, visualScale + (visualScale * delta)), 5);
+                setVisualScale(newScale);
+            } else {
+                // PAN (Standard Scroll or Shift+Scroll)
+                // If we want "Figma-like" free panning, we typically disable native scroll
+                // But keeping native scroll behavior for vertical is often expected unless in a "canvas" mode.
+                // Request said "make it smooth like figma and don't show default scrolls"
+                e.preventDefault();
+                setPan(p => ({
+                    x: p.x - e.deltaX,
+                    y: p.y - e.deltaY
+                }));
+            }
+        };
+
+        container.addEventListener('wheel', handleWheel, { passive: false });
+        return () => container.removeEventListener('wheel', handleWheel);
+    }, [visualScale]); // Dep on visualScale for relative zoom calc
+
+    // Handle Pan Interaction (Space+Drag or Middle Click)
+    const handleMouseDown = (e) => {
+        if (e.button === 1 || (e.button === 0 && e.code === 'Space')) {
+            setIsPanning(true);
+            panStart.current = { x: e.clientX, y: e.clientY };
+            e.preventDefault();
+        }
+    };
+
+    const handleMouseMove = (e) => {
+        if (isPanning) {
+            const dx = e.clientX - panStart.current.x;
+            const dy = e.clientY - panStart.current.y;
+            setPan(p => ({ x: p.x + dx, y: p.y + dy }));
+            panStart.current = { x: e.clientX, y: e.clientY };
+        }
+    };
+
+    const handleMouseUp = () => {
+        setIsPanning(false);
+    };
+
     // Keyboard event listener for deletion
     useEffect(() => {
         const handleKeyDown = (e) => {
-            // Check if user is typing in an input
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-
             if ((e.key === 'Delete' || e.key === 'Backspace') && activePatchId) {
                 setPatches(prev => prev.filter(p => p.id !== activePatchId));
                 setActivePatchId(null);
             }
         };
-
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [activePatchId]);
 
+
     return (
-        <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden">
+        <div
+            className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden"
+            onMouseUp={handleMouseUp}
+            onMouseMove={handleMouseMove}
+        >
             {/* TOOLBAR */}
             <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 bg-[#1a1a1a] z-50">
                 <div className="flex items-center gap-4">
@@ -210,9 +276,9 @@ export default function AdvancedPdfViewer() {
 
                 <div className="flex items-center gap-2">
                     <div className="flex items-center bg-neutral-800 rounded-lg p-1 mr-4">
-                        <button onClick={() => setScale(s => Math.max(0.2, s - 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomOut size={18} /></button>
-                        <span className="w-16 text-center text-sm font-mono">{Math.round(scale * 100)}%</span>
-                        <button onClick={() => setScale(s => Math.min(4, s + 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomIn size={18} /></button>
+                        <button onClick={() => setVisualScale(s => Math.max(0.2, s - 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomOut size={18} /></button>
+                        <span className="w-16 text-center text-sm font-mono">{Math.round(visualScale * 100)}%</span>
+                        <button onClick={() => setVisualScale(s => Math.min(4, s + 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomIn size={18} /></button>
                     </div>
 
                     <button
@@ -227,7 +293,11 @@ export default function AdvancedPdfViewer() {
             {/* MAIN CONTENT ROW */}
             <div className="flex flex-1 overflow-hidden">
                 {/* VIEWER AREA */}
-                <div ref={containerRef} className="flex-1 overflow-auto p-12 scrollbar-hide bg-[#0f0f0f]">
+                <div
+                    ref={containerRef}
+                    className={`flex-1 overflow-hidden relative cursor-${isPanning ? 'grabbing' : isSelectionMode ? 'crosshair' : 'default'} bg-[#0f0f0f]`}
+                    onMouseDown={handleMouseDown}
+                >
                     {!file ? (
                         <div className="h-full flex items-center justify-center">
                             <label className="flex flex-col items-center gap-4 p-12 border-2 border-dashed border-white/10 rounded-3xl hover:border-indigo-500/50 hover:bg-indigo-500/5 transition-all cursor-pointer">
@@ -240,51 +310,61 @@ export default function AdvancedPdfViewer() {
                             </label>
                         </div>
                     ) : (
-                        <Document
-                            file={file}
-                            onLoadSuccess={({ numPages }) => setNumPages(numPages)}
-                            className="flex flex-col items-center gap-8"
+                        <div
+                            ref={contentRef}
+                            style={{
+                                transform: `translate(${pan.x}px, ${pan.y}px) scale(${visualScale / renderScale})`,
+                                transformOrigin: '0 0',
+                                transition: isPanning ? 'none' : 'transform 0.1s ease-out'
+                            }}
+                            className="absolute top-0 left-0 p-24 origin-top-left"
                         >
-                            {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
-                                <div
-                                    key={pageNum}
-                                    ref={el => pageRefs.current[pageNum] = el}
-                                    className="relative shadow-[0_20px_50px_rgba(0,0,0,0.5)] bg-white group"
-                                >
-                                    <Page
-                                        pageNumber={pageNum}
-                                        scale={scale}
-                                        renderTextLayer={false}
-                                        renderAnnotationLayer={false}
-                                        loading={<div className="w-full aspect-[1/1.414] bg-neutral-900 animate-pulse" />}
-                                        onLoadSuccess={(page) => {
-                                            const vp = page.getViewport({ scale });
-                                            setPageDims(prev => ({ ...prev, [pageNum]: { width: vp.width, height: vp.height } }));
-                                        }}
-                                        canvasProps={{
-                                            style: { width: '100%', height: '100%', imageRendering: 'auto' }
-                                        }}
-                                    />
-
-                                    {/* PATCH RENDERING */}
-                                    {patches.filter(p => p.page === pageNum).map(patch => (
-                                        <MoveableElement
-                                            key={patch.id}
-                                            patch={patch}
-                                            isActive={activePatchId === patch.id}
-                                            onSelect={() => setActivePatchId(patch.id)}
-                                            onUpdate={(updates) => setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...updates } : p))}
-                                            onDelete={() => setPatches(ps => ps.filter(p => p.id !== patch.id))}
+                            <Document
+                                file={file}
+                                onLoadSuccess={({ numPages }) => setNumPages(numPages)}
+                                className="flex flex-col items-center gap-12"
+                            >
+                                {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
+                                    <div
+                                        key={pageNum}
+                                        ref={el => pageRefs.current[pageNum] = el}
+                                        className="relative shadow-[0_20px_50px_rgba(0,0,0,0.5)] bg-white group"
+                                    >
+                                        <Page
+                                            pageNumber={pageNum}
+                                            scale={renderScale} // Render at high quality
+                                            renderTextLayer={false}
+                                            renderAnnotationLayer={false}
+                                            loading={<div className="w-full aspect-[1/1.414] bg-neutral-900 animate-pulse" />}
+                                            onLoadSuccess={(page) => {
+                                                const vp = page.getViewport({ scale: renderScale });
+                                                setPageDims(prev => ({ ...prev, [pageNum]: { width: vp.width, height: vp.height } }));
+                                            }}
+                                            canvasProps={{
+                                                style: { width: '100%', height: '100%', imageRendering: 'auto' }
+                                            }}
                                         />
-                                    ))}
 
-                                    {/* SELECTION OVERLAY */}
-                                    {isSelectionMode && (
-                                        <SelectionLayer onComplete={(rect) => handleSelection(pageNum, rect)} />
-                                    )}
-                                </div>
-                            ))}
-                        </Document>
+                                        {/* PATCH RENDERING */}
+                                        {patches.filter(p => p.page === pageNum).map(patch => (
+                                            <MoveableElement
+                                                key={patch.id}
+                                                patch={patch}
+                                                isActive={activePatchId === patch.id}
+                                                onSelect={() => setActivePatchId(patch.id)}
+                                                onUpdate={(updates) => setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...updates } : p))}
+                                                onDelete={() => setPatches(ps => ps.filter(p => p.id !== patch.id))}
+                                            />
+                                        ))}
+
+                                        {/* SELECTION OVERLAY */}
+                                        {isSelectionMode && (
+                                            <SelectionLayer onComplete={(rect) => handleSelection(pageNum, rect)} />
+                                        )}
+                                    </div>
+                                ))}
+                            </Document>
+                        </div>
                     )}
                 </div>
 
