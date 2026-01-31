@@ -16,14 +16,17 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@google/genai": "^1.38.0",
     "firebase": "^12.8.0",
+    "konva": "^10.2.0",
     "lucide-react": "^0.563.0",
     "mime": "^4.1.0",
     "next": "16.1.6",
     "pdf-lib": "^1.17.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "react-konva": "^19.2.1",
     "react-moveable": "^0.56.0",
-    "react-pdf": "^10.3.0"
+    "react-pdf": "^10.3.0",
+    "use-image": "^1.1.4"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

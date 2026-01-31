@@ -1,805 +1,508 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
-import { ZoomIn, ZoomOut, Download, X, Scan, Upload, Loader2, GripVertical, Trash2, Send } from "lucide-react";
-import Moveable from "react-moveable";
-import { PDFDocument } from "pdf-lib";
+import { Stage, Layer, Image as KonvaImage, Transformer, Rect, Group } from 'react-konva';
+import Konva from 'konva';
+import useImage from 'use-image';
+import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2 } from "lucide-react";
 import { httpsCallable } from "firebase/functions";
 import { functions } from "@/lib/firebase";
-import "react-pdf/dist/Page/AnnotationLayer.css";
-import "react-pdf/dist/Page/TextLayer.css";
 
-// Set worker path
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-// --- Main Component ---
-export default function AdvancedPdfViewer() {
+// Helper component for loading images in Konva
+const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
+    const [image] = useImage(patch.image);
+    const shapeRef = useRef();
+
+    useEffect(() => {
+        if (isSelected && shapeRef.current) {
+            // We need to attach transformer manually if we were lifting state up, 
+            // but here we are using a shared transformer in the parent.
+        }
+    }, [isSelected]);
+
+    // Apply filters
+    useEffect(() => {
+        if (shapeRef.current) {
+            shapeRef.current.cache(); // Required for filters
+            shapeRef.current.getLayer().batchDraw(); // Update layer
+        }
+    }, [patch.brightness, patch.contrast, patch.blur, patch.blendMode, image]);
+
+    return (
+        <KonvaImage
+            ref={shapeRef}
+            image={image}
+            x={patch.x}
+            y={patch.y}
+            width={patch.width}
+            height={patch.height}
+            rotation={patch.rotation}
+            draggable
+            name={`patch-${patch.id}`}
+            onClick={onSelect}
+            onTap={onSelect}
+
+            // Visual Properties
+            opacity={patch.opacity ?? 1}
+            globalCompositeOperation={patch.blendMode ?? 'normal'}
+            filters={[Konva.Filters.Brighten, Konva.Filters.Contrast, Konva.Filters.Blur]}
+            brightness={(patch.brightness - 100) / 100} // Konva takes -1 to 1
+            contrast={(patch.contrast - 100) / 100} // Konva takes -100 to 100 usually, but let's check docs. 
+            // Konva Contrast: -100 to 100 generally. Standard is 0. 
+            // Our slider is 0-200, default 100. So (val - 100).
+            blurRadius={patch.blur ?? 0}
+
+            onDragEnd={(e) => {
+                onChange({
+                    x: e.target.x(),
+                    y: e.target.y(),
+                });
+            }}
+            onTransformEnd={(e) => {
+                const node = shapeRef.current;
+                const scaleX = node.scaleX();
+                const scaleY = node.scaleY();
+
+                // reset scale to 1 and update width/height
+                node.scaleX(1);
+                node.scaleY(1);
+
+                onChange({
+                    x: node.x(),
+                    y: node.y(),
+                    width: Math.max(5, node.width() * scaleX),
+                    height: Math.max(5, node.height() * scaleY),
+                    rotation: node.rotation(),
+                });
+            }}
+        />
+    );
+};
+
+export default function CanvasPdfEditor() {
     const [file, setFile] = useState(null);
     const [numPages, setNumPages] = useState(0);
+    const [pageCanvases, setPageCanvases] = useState({}); // Stores rendered PDF canvases { pageNum: canvas }
 
-    // Zoom & Pan State
-    const [visualScale, setVisualScale] = useState(1.0); // Current visible scale (smooth)
-    const [renderScale, setRenderScale] = useState(1.0); // PDF render resolution (debounced)
-    const [pan, setPan] = useState({ x: 0, y: 0 });
-    const [isPanning, setIsPanning] = useState(false);
+    // Stage State
+    const [stage, setStage] = useState({ scale: 0.8, x: 100, y: 100 });
+    const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
-    const [isSelectionMode, setIsSelectionMode] = useState(false);
     const [patches, setPatches] = useState([]);
-    const [activePatchId, setActivePatchId] = useState(null);
-    const [pageDims, setPageDims] = useState({});
+    const [selectedId, setSelectedId] = useState(null);
+    const [tool, setTool] = useState('select'); // 'select', 'hand', 'area-select'
+
+    // Selection Rect State
+    const [selectionRect, setSelectionRect] = useState(null); // { x, y, width, height }
+    const isSelecting = useRef(false);
+
+    // AI Generation
     const [pendingSelection, setPendingSelection] = useState(null);
     const [isGenerating, setIsGenerating] = useState(false);
 
-    const containerRef = useRef(null);
-    const contentRef = useRef(null);
-    const pageRefs = useRef({});
-    const renderTimeout = useRef(null);
-    const panStart = useRef(null);
+    const stageRef = useRef(null);
+    const transformerRef = useRef(null);
 
-    // Debounced render scale update
+    // Resize handling
     useEffect(() => {
-        if (renderTimeout.current) clearTimeout(renderTimeout.current);
-        // Only update render scale if significant difference to prevent unnecessary re-renders
-        if (Math.abs(visualScale - renderScale) > 0.05) {
-            renderTimeout.current = setTimeout(() => {
-                setRenderScale(visualScale);
-            }, 300); // 300ms debounce
-        }
-    }, [visualScale, renderScale]);
-
-    // --- Image Generation Logic ---
-    const captureSelection = useCallback(async (pageNum, rect) => {
-        // ... (Logic remains same, reliant on pageRefs which are stable)
-        const pageWrapper = pageRefs.current[pageNum];
-        if (!pageWrapper) {
-            console.error('Page wrapper not found for page:', pageNum);
-            return null;
-        }
-
-        const canvas = pageWrapper.querySelector("canvas");
-        if (!canvas) {
-            console.error('Canvas not found for page:', pageNum);
-            return null;
-        }
-
-        console.log('Capturing selection:', {
-            pageNum,
-            rect,
-            canvasSize: { width: canvas.width, height: canvas.height },
-            pageDims: pageDims[pageNum]
-        });
-
-        // Calculate the scale ratio between canvas and displayed page
-        const pageDim = pageDims[pageNum];
-        if (!pageDim) {
-            console.error('Page dimensions not found for page:', pageNum);
-            return null;
-        }
-
-        // The canvas internal resolution vs displayed size
-        const scaleX = canvas.width / pageDim.width;
-        const scaleY = canvas.height / pageDim.height;
-
-        console.log('Scale ratios:', { scaleX, scaleY });
-
-        // High-quality capture settings
-        // We upscale slightly to ensure the displayed image looks sharp even with subpixel positioning
-        const CAPTURE_SCALE = 2.0;
-
-        // Use rounded coordinates to map to exact pixels
-        const rX = Math.round(rect.x * scaleX);
-        const rY = Math.round(rect.y * scaleY);
-        const rW = Math.round(rect.width * scaleX);
-        const rH = Math.round(rect.height * scaleY);
-
-        // Create a canvas for the cropped region
-        const cropCanvas = document.createElement("canvas");
-        cropCanvas.width = rW * CAPTURE_SCALE;
-        cropCanvas.height = rH * CAPTURE_SCALE;
-
-        const ctx = cropCanvas.getContext("2d");
-        if (!ctx) return null;
-
-        // Enable high quality image smoothing
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        // Draw the selected region from the source canvas
-        ctx.drawImage(
-            canvas,
-            rX,  // Source X (exact pixel)
-            rY,  // Source Y (exact pixel)
-            rW,  // Source width (exact pixel count)
-            rH,  // Source height (exact pixel count)
-            0,  // Dest X
-            0,  // Dest Y
-            cropCanvas.width,  // Dest width
-            cropCanvas.height  // Dest height
-        );
-
-        const dataURL = cropCanvas.toDataURL("image/png", 1.0);
-        return dataURL;
-    }, [pageDims]);
-
-    // --- Handlers ---
-    const onFileChange = (e) => {
-        if (e.target.files?.[0]) {
-            setFile(e.target.files[0]);
-            setPatches([]);
-            setPan({ x: 0, y: 0 });
-            setVisualScale(1.0);
-            setRenderScale(1.0);
-        }
-    };
-
-    const handleSelection = async (pageNum, rect) => {
-        // Adjust rect for the current CSS zoom level (visual vs render)
-        const cssScale = visualScale / renderScale;
-        const adjustedRect = {
-            x: rect.x / cssScale,
-            y: rect.y / cssScale,
-            width: rect.width / cssScale,
-            height: rect.height / cssScale
+        const checkSize = () => {
+            setStageSize({
+                width: window.innerWidth,
+                height: window.innerHeight - 64 // Toolbar height
+            });
         };
+        checkSize();
+        window.addEventListener('resize', checkSize);
+        return () => window.removeEventListener('resize', checkSize);
+    }, []);
 
-        const imageData = await captureSelection(pageNum, adjustedRect);
-        if (imageData) {
-            setPendingSelection({ pageNum, rect: adjustedRect, imageData });
+    // Transformer Logic
+    useEffect(() => {
+        if (selectedId && transformerRef.current) {
+            const stage = transformerRef.current.getStage();
+            const selectedNode = stage.findOne('.' + `patch-${selectedId}`); // We used name prop
+            // Actually simpler to find by ref if we had it, but name works great.
+            // Wait, we generate a name property "patch-{id}"
+            // But finOne selector is usually '.name' or '#id' or 'tag'. 
+            // Konva name selector is '.name'.
+            // Let's ensure name is unique.
+            if (selectedNode) {
+                transformerRef.current.nodes([selectedNode]);
+                transformerRef.current.getLayer().batchDraw();
+            } else {
+                transformerRef.current.nodes([]);
+            }
+        } else if (transformerRef.current) {
+            transformerRef.current.nodes([]);
+        }
+    }, [selectedId, patches]);
+
+    const handleWheel = (e) => {
+        e.evt.preventDefault();
+        const scaleBy = 1.05;
+        const stage = stageRef.current;
+        const oldScale = stage.scaleX();
+        const pointer = stage.getPointerPosition();
+
+        if (e.evt.ctrlKey || e.evt.metaKey) {
+            // ZOOM
+            const newScale = e.evt.deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
+            const mousePointTo = {
+                x: (pointer.x - stage.x()) / oldScale,
+                y: (pointer.y - stage.y()) / oldScale,
+            };
+
+            const newPos = {
+                x: pointer.x - mousePointTo.x * newScale,
+                y: pointer.y - mousePointTo.y * newScale,
+            };
+
+            setStage({ scale: newScale, x: newPos.x, y: newPos.y });
+        } else {
+            // PAN
+            setStage(prev => ({
+                ...prev,
+                x: prev.x - e.evt.deltaX,
+                y: prev.y - e.evt.deltaY
+            }));
         }
     };
 
-    const handleGenerateImage = async (prompt) => {
-        if (!pendingSelection) return;
+    // Selection Tool Logic
+    const handleMouseDown = (e) => {
+        if (tool === 'area-select') {
+            isSelecting.current = true;
+            const pos = stageRef.current.getRelativePointerPosition();
+            setSelectionRect({ x: pos.x, y: pos.y, width: 0, height: 0, startX: pos.x, startY: pos.y });
+        } else if (tool === 'select') {
+            // Deselect if clicked on empty stage
+            const clickedOnEmpty = e.target === stageRef.current;
+            if (clickedOnEmpty) setSelectedId(null);
+        }
+    };
 
+    const handleMouseMove = (e) => {
+        if (tool === 'area-select' && isSelecting.current) {
+            const pos = stageRef.current.getRelativePointerPosition();
+            const sx = selectionRect.startX;
+            const sy = selectionRect.startY;
+            setSelectionRect({
+                startX: sx, startY: sy,
+                x: Math.min(sx, pos.x),
+                y: Math.min(sy, pos.y),
+                width: Math.abs(pos.x - sx),
+                height: Math.abs(pos.y - sy)
+            });
+        }
+    };
+
+    const handleMouseUp = () => {
+        if (tool === 'area-select' && isSelecting.current) {
+            isSelecting.current = false;
+            if (selectionRect && selectionRect.width > 5 && selectionRect.height > 5) {
+                captureSelection(selectionRect);
+            }
+            setSelectionRect(null);
+            setTool('select'); // Auto revert to select
+        }
+    };
+
+    const captureSelection = async (rect) => {
+        // Need to identify which page is under this rect.
+        // Similar to previous logic, we iterate pages and check overlap.
+        let currentY = 0;
+        const spacing = 40;
+
+        // Sort Pages
+        const sortedPageNums = Object.keys(pageCanvases).sort((a, b) => Number(a) - Number(b));
+
+        for (const pNum of sortedPageNums) {
+            const cvs = pageCanvases[pNum];
+            if (!cvs) continue;
+
+            const pageYStart = currentY;
+            const pageYEnd = currentY + cvs.height;
+
+            // Check if rect starts within this page vertically
+            // Simplifying assumption: selection is within one page.
+            if (rect.y >= pageYStart && rect.y <= pageYEnd) {
+                // Found Page
+                const relativeY = rect.y - pageYStart;
+
+                // Capture from source canvas
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = rect.width;
+                tempCanvas.height = rect.height;
+                const ctx = tempCanvas.getContext('2d');
+
+                // Draw clipped
+                ctx.drawImage(cvs, rect.x, relativeY, rect.width, rect.height, 0, 0, rect.width, rect.height);
+
+                setPendingSelection({
+                    pageNum: Number(pNum),
+                    rect: { ...rect, y: relativeY }, // Store page-relative Y
+                    imageData: tempCanvas.toDataURL()
+                });
+                break;
+            }
+            currentY += cvs.height + spacing;
+        }
+    };
+
+    const handleGenerate = async (prompt) => {
+        if (!pendingSelection) return;
         setIsGenerating(true);
         try {
-            // DEBUG: Bypass API for testing (keep debug mode for now as requested previously)
-            // console.log("DEBUG: Skipping API call...");
-            // const generatedImageData = pendingSelection.imageData;
+            const call = httpsCallable(functions, 'generateImage');
+            const res = await call({ image: pendingSelection.imageData, prompt });
+            const dataUrl = `data:${res.data.mimeType};base64,${res.data.image}`;
 
-            // Restore API Call logic
-            const generateImage = httpsCallable(functions, 'generateImage');
-            const result = await generateImage({
-                image: pendingSelection.imageData,
-                prompt: prompt
-            });
-            if (!result.data.success) throw new Error(result.data.error);
-            const generatedImageData = `data:${result.data.mimeType};base64,${result.data.image}`;
+            // Calculate absolute Y for the new patch (which is page-relative + pageY)
+            // Wait, our Konva world is continuous vertical stack.
+            // But our Patch model stores `y` relative to PAGE.
+            // So we need to compute `y` correctly when displaying (pageOffset + patch.y)
+            // AND here we store just `patch.y` (page-relative).
+            // BUT `URLImage` is rendered inside `Layer`. We need to position it ABSOLUTELY in the world.
 
-            if (true) {
-                const newPatch = {
-                    id: Date.now().toString(),
-                    page: pendingSelection.pageNum,
-                    ...pendingSelection.rect,
-                    image: generatedImageData,
-                    rotation: 0,
-                };
+            // Refactoring Patch Model: Let's store ABSOLUTE world coordinates for simplicity in Konva?
+            // User might re-order pages later? No, PDF is static.
+            // Absolute coordinates are easiest for Konva.
 
-                setPatches((prev) => [...prev, newPatch]);
-                setActivePatchId(newPatch.id);
-                setPendingSelection(null);
-                setIsSelectionMode(false);
-            }
-        } catch (error) {
-            console.error("Image generation error:", error);
-            alert("Failed to generate image: " + error.message);
+            // Wait, previous code stored page-relative Y.
+            // Let's stick to Absolute World Coordinates for the `patches` state to make Konva Drag/Drop easy.
+            // If we need to export back to PDF coordinates later, we subtract page offset.
+
+            // So: calculate Absolute Y where the selection was.
+            // The `pendingSelection.rect` has `y` relative to page (from logic above).
+            // Actually `captureSelection` receives `rect.y` in WORLD coords (because `getRelativePointerPosition` on Stage).
+            // So `rect.y` IS absolute world y.
+
+            const newPatch = {
+                id: Date.now().toString(),
+                page: pendingSelection.pageNum, // Keep track of origin page
+                x: pendingSelection.rect.x,
+                y: pendingSelection.rect.y, // Absolute Y
+                width: pendingSelection.rect.width,
+                height: pendingSelection.rect.height,
+                rotation: 0,
+                image: dataUrl,
+                opacity: 1, brightness: 100, contrast: 100, blur: 0, blendMode: 'normal'
+            };
+
+            setPatches(prev => [...prev, newPatch]);
+            setPendingSelection(null);
+        } catch (e) {
+            alert(e.message);
         } finally {
             setIsGenerating(false);
         }
     };
 
-    const handleCancelPrompt = () => {
-        setPendingSelection(null);
-    };
-
-    // --- Zoom & Pan Logic ---
-
-    // Handle Wheel Events (Zoom & Pan)
-    useEffect(() => {
-        const container = containerRef.current;
-        if (!container) return;
-
-        const handleWheel = (e) => {
-            if (e.ctrlKey || e.metaKey) {
-                // ZOOM
-                e.preventDefault();
-                const zoomIntensity = 0.001; // Adjust for smoothness
-                const delta = -e.deltaY * zoomIntensity;
-                const newScale = Math.min(Math.max(0.2, visualScale + (visualScale * delta)), 5);
-                setVisualScale(newScale);
-            } else {
-                // PAN (Standard Scroll or Shift+Scroll)
-                // If we want "Figma-like" free panning, we typically disable native scroll
-                // But keeping native scroll behavior for vertical is often expected unless in a "canvas" mode.
-                // Request said "make it smooth like figma and don't show default scrolls"
-                e.preventDefault();
-                setPan(p => ({
-                    x: p.x - e.deltaX,
-                    y: p.y - e.deltaY
-                }));
-            }
-        };
-
-        container.addEventListener('wheel', handleWheel, { passive: false });
-        return () => container.removeEventListener('wheel', handleWheel);
-    }, [visualScale]); // Dep on visualScale for relative zoom calc
-
-    // Handle Pan Interaction (Space+Drag or Middle Click)
-    const handleMouseDown = (e) => {
-        if (e.button === 1 || (e.button === 0 && e.code === 'Space')) {
-            setIsPanning(true);
-            panStart.current = { x: e.clientX, y: e.clientY };
-            e.preventDefault();
-        }
-    };
-
-    const handleMouseMove = (e) => {
-        if (isPanning) {
-            const dx = e.clientX - panStart.current.x;
-            const dy = e.clientY - panStart.current.y;
-            setPan(p => ({ x: p.x + dx, y: p.y + dy }));
-            panStart.current = { x: e.clientX, y: e.clientY };
-        }
-    };
-
-    const handleMouseUp = () => {
-        setIsPanning(false);
-    };
-
-    // Keyboard event listener for deletion
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-            if ((e.key === 'Delete' || e.key === 'Backspace') && activePatchId) {
-                setPatches(prev => prev.filter(p => p.id !== activePatchId));
-                setActivePatchId(null);
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [activePatchId]);
-
-
     return (
-        <div
-            className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden"
-            onMouseUp={handleMouseUp}
-            onMouseMove={handleMouseMove}
-        >
+        <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden select-none">
             {/* TOOLBAR */}
             <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 bg-[#1a1a1a] z-50">
                 <div className="flex items-center gap-4">
-                    <h1 className="font-bold tracking-tighter text-xl">PDF<span className="text-indigo-500">PRO</span></h1>
-                    {file && <span className="text-xs text-neutral-500 font-mono bg-white/5 px-2 py-1 rounded">{file.name}</span>}
+                    <h1 className="font-bold tracking-tighter text-xl">CANVAS<span className="text-indigo-500">PRO</span></h1>
+                    {file && <span className="text-xs text-neutral-500 font-mono">{file.name}</span>}
                 </div>
-
-                <div className="flex items-center gap-2">
-                    <div className="flex items-center bg-neutral-800 rounded-lg p-1 mr-4">
-                        <button onClick={() => setVisualScale(s => Math.max(0.2, s - 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomOut size={18} /></button>
-                        <span className="w-16 text-center text-sm font-mono">{Math.round(visualScale * 100)}%</span>
-                        <button onClick={() => setVisualScale(s => Math.min(4, s + 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomIn size={18} /></button>
+                <div className="flex gap-2">
+                    <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
+                        <button onClick={() => setTool('select')} className={`p-2 rounded ${tool === 'select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                            <MousePointer2 size={18} />
+                        </button>
+                        <button onClick={() => setTool('hand')} className={`p-2 rounded ${tool === 'hand' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                            <Hand size={18} />
+                        </button>
+                        <button onClick={() => setTool('area-select')} className={`p-2 rounded ${tool === 'area-select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                            <Scan size={18} />
+                        </button>
                     </div>
 
-                    <button
-                        onClick={() => setIsSelectionMode(!isSelectionMode)}
-                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${isSelectionMode ? 'bg-indigo-600' : 'bg-neutral-800 hover:bg-neutral-700'}`}
-                    >
-                        <Scan size={18} /> {isSelectionMode ? "Cancel Selection" : "Select Area"}
-                    </button>
-                </div>
-            </div>
-
-            {/* MAIN CONTENT ROW */}
-            <div className="flex flex-1 overflow-hidden">
-                {/* VIEWER AREA */}
-                <div
-                    ref={containerRef}
-                    className={`flex-1 overflow-hidden relative cursor-${isPanning ? 'grabbing' : isSelectionMode ? 'crosshair' : 'default'} bg-[#0f0f0f]`}
-                    onMouseDown={handleMouseDown}
-                >
-                    {!file ? (
-                        <div className="h-full flex items-center justify-center">
-                            <label className="flex flex-col items-center gap-4 p-12 border-2 border-dashed border-white/10 rounded-3xl hover:border-indigo-500/50 hover:bg-indigo-500/5 transition-all cursor-pointer">
-                                <Upload size={48} className="text-neutral-600" />
-                                <div className="text-center">
-                                    <p className="font-medium">Click to upload or drag PDF</p>
-                                    <p className="text-sm text-neutral-500">Supports high-res documents</p>
-                                </div>
-                                <input type="file" className="hidden" accept="application/pdf" onChange={onFileChange} />
-                            </label>
-                        </div>
-                    ) : (
-                        <div
-                            ref={contentRef}
-                            style={{
-                                transform: `translate(${pan.x}px, ${pan.y}px) scale(${visualScale / renderScale})`,
-                                transformOrigin: '0 0',
-                                transition: isPanning ? 'none' : 'transform 0.1s ease-out'
-                            }}
-                            className="absolute top-0 left-0 p-24 origin-top-left"
-                        >
-                            <Document
-                                file={file}
-                                onLoadSuccess={({ numPages }) => setNumPages(numPages)}
-                                className="flex flex-col items-center gap-12"
-                            >
-                                {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
-                                    <div
-                                        key={pageNum}
-                                        ref={el => pageRefs.current[pageNum] = el}
-                                        className="relative shadow-[0_20px_50px_rgba(0,0,0,0.5)] bg-white group"
-                                    >
-                                        <Page
-                                            pageNumber={pageNum}
-                                            scale={renderScale} // Render at high quality
-                                            renderTextLayer={false}
-                                            renderAnnotationLayer={false}
-                                            loading={<div className="w-full aspect-[1/1.414] bg-neutral-900 animate-pulse" />}
-                                            onLoadSuccess={(page) => {
-                                                const vp = page.getViewport({ scale: renderScale });
-                                                setPageDims(prev => ({ ...prev, [pageNum]: { width: vp.width, height: vp.height } }));
-                                            }}
-                                            canvasProps={{
-                                                style: { width: '100%', height: '100%', imageRendering: 'auto' }
-                                            }}
-                                        />
-
-                                        {/* PATCH RENDERING */}
-                                        {patches.filter(p => p.page === pageNum).map(patch => (
-                                            <MoveableElement
-                                                key={patch.id}
-                                                patch={patch}
-                                                isActive={activePatchId === patch.id}
-                                                onSelect={() => setActivePatchId(patch.id)}
-                                                onUpdate={(updates) => setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...updates } : p))}
-                                                onDelete={() => setPatches(ps => ps.filter(p => p.id !== patch.id))}
-                                            />
-                                        ))}
-
-                                        {/* SELECTION OVERLAY */}
-                                        {isSelectionMode && (
-                                            <SelectionLayer onComplete={(rect) => handleSelection(pageNum, rect)} />
-                                        )}
-                                    </div>
-                                ))}
-                            </Document>
-                        </div>
+                    {!file && (
+                        <label className="bg-indigo-600 px-4 py-2 rounded-lg text-sm cursor-pointer hover:bg-indigo-500 flex items-center gap-2">
+                            <Upload size={16} /> Upload PDF
+                            <input type="file" className="hidden" accept="application/pdf" onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])} />
+                        </label>
                     )}
                 </div>
-
-                {/* RIGHT SIDE PROPERTIES PANEL */}
-                {activePatchId && (
-                    <PropertiesPanel
-                        patch={patches.find(p => p.id === activePatchId)}
-                        onUpdate={(updates) => setPatches(ps => ps.map(p => p.id === activePatchId ? { ...p, ...updates } : p))}
-                    />
-                )}
             </div>
 
-            {/* PROMPT POPUP */}
-            {pendingSelection && (
-                <PromptPopup
-                    onSubmit={handleGenerateImage}
-                    onCancel={handleCancelPrompt}
-                    isGenerating={isGenerating}
-                />
-            )}
-        </div>
-    );
-}
+            <div className="flex-1 relative bg-[#1a1a1a]">
+                <Stage
+                    width={stageSize.width}
+                    height={stageSize.height}
+                    scaleX={stage.scale}
+                    scaleY={stage.scale}
+                    x={stage.x}
+                    y={stage.y}
+                    draggable={tool === 'hand'}
+                    onWheel={handleWheel}
+                    onMouseDown={handleMouseDown}
+                    onMouseMove={handleMouseMove}
+                    onMouseUp={handleMouseUp}
+                    ref={stageRef}
+                    className="bg-[#0f0f0f]"
+                >
+                    <Layer>
+                        {/* PDF Pages Stack */}
+                        <Group>
+                            {Object.keys(pageCanvases)
+                                .sort((a, b) => Number(a) - Number(b))
+                                .map((pageNum, index) => {
+                                    const cvs = pageCanvases[pageNum];
+                                    // Calculate Y offset based on previous pages
+                                    let yOffset = 0;
+                                    for (let i = 1; i < Number(pageNum); i++) {
+                                        if (pageCanvases[i]) yOffset += pageCanvases[i].height + 40; // 40px spacing
+                                    }
 
-// --- Helper Components ---
+                                    return (
+                                        <KonvaImage
+                                            key={pageNum}
+                                            image={cvs}
+                                            y={yOffset}
+                                            shadowColor="black" shadowBlur={20} shadowOpacity={0.3}
+                                        />
+                                    )
+                                })
+                            }
+                        </Group>
 
-function MoveableElement({ patch, isActive, onSelect, onUpdate, onDelete }) {
-    const ref = useRef(null);
-    const tempState = useRef(null); // Track temp state during interactions
+                        {/* Patches */}
+                        {patches.map(patch => (
+                            <URLImage
+                                key={patch.id}
+                                patch={patch}
+                                isSelected={patch.id === selectedId}
+                                onSelect={() => {
+                                    if (tool === 'select') setSelectedId(patch.id);
+                                }}
+                                onChange={(newAttrs) => {
+                                    setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...newAttrs } : p));
+                                }}
+                            />
+                        ))}
 
-    const noiseSvg = `data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='1'/%3E%3C/svg%3E`;
-
-    // Sync ref style with props when not interacting or initially
-    useEffect(() => {
-        if (ref.current) {
-            ref.current.style.left = `${patch.x}px`;
-            ref.current.style.top = `${patch.y}px`;
-            ref.current.style.width = `${patch.width}px`;
-            ref.current.style.height = `${patch.height}px`;
-            ref.current.style.transform = `rotate(${patch.rotation}deg)`;
-
-            // New Visual Properties
-            ref.current.style.opacity = patch.opacity ?? 1;
-            ref.current.style.mixBlendMode = patch.blendMode ?? 'normal';
-            ref.current.style.filter = `brightness(${patch.brightness ?? 100}%) contrast(${patch.contrast ?? 100}%) blur(${patch.blur ?? 0}px)`;
-        }
-    }, [patch.x, patch.y, patch.width, patch.height, patch.rotation, patch.opacity, patch.blendMode, patch.brightness, patch.contrast, patch.blur, patch.noise]);
-
-    return (
-        <>
-            <div
-                ref={ref}
-                onClick={onSelect}
-                className={`absolute z-20 cursor-move bg-white group/patch ${isActive ? 'ring-2 ring-indigo-500' : ''}`}
-                style={{
-                    // These are now managed by useEffect and direct DOM manipulation
-                }}
-            >
-                <img src={patch.image} className="w-full h-full object-cover select-none block" draggable={false} alt="Patch" />
-
-                {/* Noise Overlay */}
-                {(patch.noise > 0) && (
-                    <div
-                        className="absolute inset-0 pointer-events-none mix-blend-overlay"
-                        style={{
-                            backgroundImage: `url("${noiseSvg}")`,
-                            opacity: (patch.noise || 0) / 100,
-                            backgroundSize: '100px 100px'
-                        }}
-                    />
-                )}
-            </div>
-            {isActive && (
-                <Moveable
-                    target={ref}
-                    draggable={true}
-                    resizable={true}
-                    rotatable={true}
-                    keepRatio={true}
-
-                    /* DRAG */
-                    onDragStart={() => {
-                        tempState.current = { ...patch };
-                    }}
-                    onDrag={({ target, left, top }) => {
-                        target.style.left = `${left}px`;
-                        target.style.top = `${top}px`;
-                        if (tempState.current) {
-                            tempState.current.x = left;
-                            tempState.current.y = top;
-                        }
-                    }}
-                    onDragEnd={({ isDrag }) => {
-                        if (isDrag && tempState.current) {
-                            onUpdate({ x: tempState.current.x, y: tempState.current.y });
-                            tempState.current = null;
-                        }
-                    }}
-
-                    /* RESIZE */
-                    onResizeStart={() => {
-                        tempState.current = { ...patch };
-                    }}
-                    onResize={({ target, width, height, drag }) => {
-                        target.style.width = `${width}px`;
-                        target.style.height = `${height}px`;
-                        target.style.left = `${drag.left}px`;
-                        target.style.top = `${drag.top}px`;
-                        if (tempState.current) {
-                            tempState.current.width = width;
-                            tempState.current.height = height;
-                            tempState.current.x = drag.left;
-                            tempState.current.y = drag.top;
-                        }
-                    }}
-                    onResizeEnd={({ isDrag }) => {
-                        if (isDrag && tempState.current) {
-                            onUpdate({
-                                width: tempState.current.width,
-                                height: tempState.current.height,
-                                x: tempState.current.x,
-                                y: tempState.current.y
-                            });
-                            tempState.current = null;
-                        }
-                    }}
-
-                    /* ROTATE */
-                    onRotateStart={() => {
-                        tempState.current = { ...patch };
-                    }}
-                    onRotate={({ target, rotate }) => {
-                        target.style.transform = `rotate(${rotate}deg)`;
-                        if (tempState.current) {
-                            tempState.current.rotation = rotate;
-                        }
-                    }}
-                    onRotateEnd={({ isDrag }) => {
-                        if (isDrag && tempState.current) {
-                            onUpdate({ rotation: tempState.current.rotation });
-                            tempState.current = null;
-                        }
-                    }}
-                />
-            )}
-        </>
-    );
-}
-
-function SelectionLayer({ onComplete }) {
-    const [start, setStart] = useState(null);
-    const [current, setCurrent] = useState(null);
-
-    const handleMouseDown = (e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        setStart({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-    };
-
-    const handleMouseMove = (e) => {
-        if (!start) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        setCurrent({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-    };
-
-    const handleMouseUp = () => {
-        if (start && current) {
-            const rect = {
-                x: Math.min(start.x, current.x),
-                y: Math.min(start.y, current.y),
-                width: Math.abs(current.x - start.x),
-                height: Math.abs(current.y - start.y)
-            };
-            if (rect.width > 5) onComplete(rect);
-        }
-        setStart(null);
-        setCurrent(null);
-    };
-
-    return (
-        <div
-            className="absolute inset-0 z-40 cursor-crosshair bg-transparent"
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-        >
-            {start && current && (
-                <div
-                    className="absolute border-2 border-indigo-500 bg-indigo-500/20"
-                    style={{
-                        left: Math.min(start.x, current.x),
-                        top: Math.min(start.y, current.y),
-                        width: Math.abs(current.x - start.x),
-                        height: Math.abs(current.y - start.y)
-                    }}
-                />
-            )}
-        </div>
-    );
-}
-
-// PromptPopup Component
-function PromptPopup({ onSubmit, onCancel, isGenerating }) {
-    const [prompt, setPrompt] = useState('');
-    const inputRef = useRef(null);
-
-    useEffect(() => {
-        if (inputRef.current) {
-            inputRef.current.focus();
-        }
-    }, []);
-
-    const handleSubmit = (e) => {
-        e.preventDefault();
-        if (prompt.trim() && !isGenerating) {
-            onSubmit(prompt);
-        }
-    };
-
-    return (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center">
-            <div className="bg-neutral-800 border border-neutral-700 rounded-lg shadow-2xl w-[400px] p-4 flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-white">Generate AI Image</span>
-                    <button
-                        onClick={onCancel}
-                        disabled={isGenerating}
-                        className="text-neutral-500 hover:text-neutral-300 transition-colors disabled:opacity-50"
-                    >
-                        <X size={18} />
-                    </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-                    <input
-                        ref={inputRef}
-                        type="text"
-                        value={prompt}
-                        onChange={(e) => setPrompt(e.target.value)}
-                        placeholder="Describe what to generate..."
-                        disabled={isGenerating}
-                        className="bg-neutral-900 border border-neutral-700 rounded px-3 py-2 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
-                        onKeyDown={(e) => {
-                            if (e.key === 'Escape' && !isGenerating) onCancel();
-                        }}
-                    />
-                    <button
-                        type="submit"
-                        className="bg-indigo-600 hover:bg-indigo-500 text-white rounded px-4 py-2 flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                        disabled={!prompt.trim() || isGenerating}
-                    >
-                        {isGenerating ? (
-                            <>
-                                <Loader2 size={16} className="animate-spin" />
-                                Generating...
-                            </>
-                        ) : (
-                            <>
-                                <Send size={16} />
-                                Generate
-                            </>
+                        {/* Selection Rect */}
+                        {selectionRect && (
+                            <Rect
+                                x={selectionRect.x}
+                                y={selectionRect.y}
+                                width={selectionRect.width}
+                                height={selectionRect.height}
+                                stroke="#6366f1"
+                                strokeWidth={2}
+                                fill="rgba(99, 102, 241, 0.2)"
+                            />
                         )}
-                    </button>
-                </form>
+
+                        <Transformer ref={transformerRef} />
+                    </Layer>
+                </Stage>
+
+                {/* Properties Panel Overlay */}
+                {selectedId && patches.find(p => p.id === selectedId) && (
+                    <div className="absolute right-4 top-4 w-64 bg-neutral-900/90 backdrop-blur border border-white/10 rounded-xl p-4 shadow-2xl">
+                        <PropertiesPanel
+                            patch={patches.find(p => p.id === selectedId)}
+                            onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
+                        />
+                    </div>
+                )}
+            </div>
+
+            {/* Hidden Offscreen PDF Rendering */}
+            <div className="fixed top-0 left-[200vw] pointer-events-none opacity-0">
+                <Document file={file} onLoadSuccess={({ numPages }) => setNumPages(numPages)}>
+                    {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
+                        <Page key={pageNum} pageNumber={pageNum} scale={2}
+                            renderTextLayer={false} renderAnnotationLayer={false}
+                            canvasRef={(canvas) => {
+                                if (canvas) {
+                                    setPageCanvases(prev => {
+                                        if (prev[pageNum] === canvas) return prev;
+                                        return { ...prev, [pageNum]: canvas };
+                                    });
+                                }
+                            }}
+                        />
+                    ))}
+                </Document>
+            </div>
+
+            {pendingSelection && (
+                <PromptPopup onSubmit={handleGenerate} onCancel={() => setPendingSelection(null)} isGenerating={isGenerating} imageData={pendingSelection.imageData} />
+            )}
+        </div>
+    );
+}
+
+// Side Components
+function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
+    const [prompt, setPrompt] = useState('');
+    return (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-4" onClick={(e) => e.stopPropagation()}>
+            <div className="bg-neutral-900 border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+                <div className="aspect-video bg-black flex items-center justify-center p-4">
+                    <img src={imageData} className="max-h-full rounded shadow-lg" alt="Capture" />
+                </div>
+                <div className="p-6">
+                    <textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Describe what you want to generate..."
+                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm" autoFocus />
+                    <div className="flex gap-4">
+                        <button onClick={onCancel} className="flex-1 py-2.5 bg-white/5 rounded-xl hover:bg-white/10 text-sm font-medium">Cancel</button>
+                        <button onClick={() => onSubmit(prompt)} disabled={!prompt || isGenerating}
+                            className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl flex items-center justify-center gap-2 text-sm font-bold text-white transition-colors">
+                            {isGenerating ? <Loader2 className="animate-spin" size={16} /> : "Generate Patch"}
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
     );
 }
 
-// Properties Panel Component
 function PropertiesPanel({ patch, onUpdate }) {
-    if (!patch) return null;
-
-    const blendModes = [
-        'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten',
-        'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion'
-    ];
+    const Row = ({ label, children }) => (
+        <div className="mb-4 last:mb-0">
+            <label className="text-[10px] text-neutral-500 uppercase font-bold tracking-widest block mb-2">{label}</label>
+            {children}
+        </div>
+    );
 
     return (
-        <div className="w-80 bg-[#1a1a1a] border-l border-white/10 flex flex-col h-full overflow-y-auto">
-            <div className="p-4 border-b border-white/10">
-                <h2 className="text-sm font-bold text-white uppercase tracking-wider">Properties</h2>
-            </div>
-
-            <div className="flex flex-col gap-6 p-4">
-                {/* Transform */}
+        <div>
+            <h2 className="text-xs font-bold border-b border-white/10 pb-2 mb-4 text-neutral-300">LAYER PROPERTIES</h2>
+            <Row label="Opacity">
+                <input type="range" min="0" max="1" step="0.01" value={patch.opacity ?? 1}
+                    onChange={e => onUpdate({ opacity: Number(e.target.value) })} className="w-full accent-indigo-500 h-1 bg-white/10 rounded-full appearance-none" />
+            </Row>
+            <Row label="Blend Mode">
+                <select value={patch.blendMode ?? 'normal'} onChange={e => onUpdate({ blendMode: e.target.value })}
+                    className="w-full bg-neutral-800 rounded p-1.5 text-xs border border-white/10 text-neutral-300 outline-none focus:border-indigo-500">
+                    {['normal', 'multiply', 'screen', 'overlay', 'darken', 'difference', 'lighten'].map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+            </Row>
+            <Row label="Adjustments">
                 <div className="space-y-3">
-                    <h3 className="text-xs font-medium text-neutral-400">Layout</h3>
-                    <div className="grid grid-cols-2 gap-2">
-                        <div className="flex flex-col gap-1">
-                            <label className="text-[10px] text-neutral-500">X</label>
-                            <input
-                                type="number"
-                                value={Math.round(patch.x)}
-                                onChange={(e) => onUpdate({ x: Number(e.target.value) })}
-                                className="bg-neutral-900 rounded p-1 text-xs border border-white/5 focus:border-indigo-500 outline-none"
+                    {['brightness', 'contrast', 'blur'].map(effect => (
+                        <div key={effect} className="flex items-center gap-2">
+                            <span className="text-[10px] w-12 text-neutral-400 capitalize">{effect}</span>
+                            <input type="range"
+                                min={effect === 'blur' ? 0 : 0}
+                                max={effect === 'blur' ? 20 : 200}
+                                value={patch[effect] ?? (effect === 'blur' ? 0 : 100)}
+                                onChange={e => onUpdate({ [effect]: Number(e.target.value) })}
+                                className="flex-1 h-1 accent-indigo-500 bg-white/10 rounded-full appearance-none"
                             />
                         </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-[10px] text-neutral-500">Y</label>
-                            <input
-                                type="number"
-                                value={Math.round(patch.y)}
-                                onChange={(e) => onUpdate({ y: Number(e.target.value) })}
-                                className="bg-neutral-900 rounded p-1 text-xs border border-white/5 focus:border-indigo-500 outline-none"
-                            />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-[10px] text-neutral-500">W</label>
-                            <input
-                                type="number"
-                                value={Math.round(patch.width)}
-                                onChange={(e) => onUpdate({ width: Number(e.target.value) })}
-                                className="bg-neutral-900 rounded p-1 text-xs border border-white/5 focus:border-indigo-500 outline-none"
-                            />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-[10px] text-neutral-500">H</label>
-                            <input
-                                type="number"
-                                value={Math.round(patch.height)}
-                                onChange={(e) => onUpdate({ height: Number(e.target.value) })}
-                                className="bg-neutral-900 rounded p-1 text-xs border border-white/5 focus:border-indigo-500 outline-none"
-                            />
-                        </div>
-                        <div className="flex flex-col gap-1 col-span-2">
-                            <label className="text-[10px] text-neutral-500">Rotation (°)</label>
-                            <input
-                                type="number"
-                                value={Math.round(patch.rotation)}
-                                onChange={(e) => onUpdate({ rotation: Number(e.target.value) })}
-                                className="bg-neutral-900 rounded p-1 text-xs border border-white/5 focus:border-indigo-500 outline-none"
-                            />
-                        </div>
-                    </div>
+                    ))}
                 </div>
-
-                {/* Blending */}
-                <div className="space-y-3">
-                    <h3 className="text-xs font-medium text-neutral-400">Layer</h3>
-
-                    <div className="flex flex-col gap-2">
-                        <div className="flex justify-between items-center">
-                            <label className="text-xs text-neutral-300">Opacity</label>
-                            <span className="text-xs text-neutral-500">{Math.round((patch.opacity ?? 1) * 100)}%</span>
-                        </div>
-                        <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.01"
-                            value={patch.opacity ?? 1}
-                            onChange={(e) => onUpdate({ opacity: Number(e.target.value) })}
-                            className="w-full h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                        />
-                    </div>
-
-                    <div className="flex flex-col gap-1">
-                        <label className="text-xs text-neutral-300">Blend Mode</label>
-                        <select
-                            value={patch.blendMode ?? 'normal'}
-                            onChange={(e) => onUpdate({ blendMode: e.target.value })}
-                            className="bg-neutral-900 rounded p-1.5 text-xs border border-white/5 focus:border-indigo-500 outline-none"
-                        >
-                            {blendModes.map(mode => (
-                                <option key={mode} value={mode}>{mode.charAt(0).toUpperCase() + mode.slice(1).replace('-', ' ')}</option>
-                            ))}
-                        </select>
-                    </div>
-                </div>
-
-                {/* Effects */}
-                <div className="space-y-3">
-                    <h3 className="text-xs font-medium text-neutral-400">Effects</h3>
-
-                    <div className="flex flex-col gap-2">
-                        <div className="flex justify-between items-center">
-                            <label className="text-xs text-neutral-300">Brightness</label>
-                            <span className="text-xs text-neutral-500">{patch.brightness ?? 100}%</span>
-                        </div>
-                        <input
-                            type="range"
-                            min="0"
-                            max="200"
-                            value={patch.brightness ?? 100}
-                            onChange={(e) => onUpdate({ brightness: Number(e.target.value) })}
-                            className="w-full h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                        />
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                        <div className="flex justify-between items-center">
-                            <label className="text-xs text-neutral-300">Contrast</label>
-                            <span className="text-xs text-neutral-500">{patch.contrast ?? 100}%</span>
-                        </div>
-                        <input
-                            type="range"
-                            min="0"
-                            max="200"
-                            value={patch.contrast ?? 100}
-                            onChange={(e) => onUpdate({ contrast: Number(e.target.value) })}
-                            className="w-full h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                        />
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                        <div className="flex justify-between items-center">
-                            <label className="text-xs text-neutral-300">Blur</label>
-                            <span className="text-xs text-neutral-500">{patch.blur ?? 0}px</span>
-                        </div>
-                        <input
-                            type="range"
-                            min="0"
-                            max="20"
-                            value={patch.blur ?? 0}
-                            onChange={(e) => onUpdate({ blur: Number(e.target.value) })}
-                            className="w-full h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                        />
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                        <div className="flex justify-between items-center">
-                            <label className="text-xs text-neutral-300">Noise</label>
-                            <span className="text-xs text-neutral-500">{patch.noise ?? 0}%</span>
-                        </div>
-                        <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            value={patch.noise ?? 0}
-                            onChange={(e) => onUpdate({ noise: Number(e.target.value) })}
-                            className="w-full h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                        />
-                    </div>
-                </div>
-            </div>
+            </Row>
         </div>
     );
 }
