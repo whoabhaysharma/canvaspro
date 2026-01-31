@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { Stage, Layer, Image as KonvaImage, Transformer, Rect } from 'react-konva';
 import Konva from 'konva';
@@ -58,21 +58,22 @@ function SortableThumbnail({ pageNum, canvas, isActive, onClick }) {
 const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
     const [image] = useImage(patch.image);
     const shapeRef = useRef();
+    const [isChanging, setIsChanging] = useState(false);
 
     useEffect(() => {
-        if (isSelected && shapeRef.current) {
-            // We need to attach transformer manually if we were lifting state up, 
-            // but here we are using a shared transformer in the parent.
-        }
-    }, [isSelected]);
+        if (shapeRef.current && !isChanging) {
+            // Only cache if filters are actually active to save memory/CPU
+            const hasFilters = patch.brightness !== 100 || patch.contrast !== 100 || patch.blur > 0 || patch.noise > 0;
 
-    // Apply filters
-    useEffect(() => {
-        if (shapeRef.current) {
-            shapeRef.current.cache(); // Required for filters
-            shapeRef.current.getLayer().batchDraw(); // Update layer
+            if (hasFilters) {
+                shapeRef.current.cache();
+            } else {
+                shapeRef.current.clearCache();
+            }
+
+            shapeRef.current.getLayer().batchDraw();
         }
-    }, [patch.brightness, patch.contrast, patch.blur, patch.noise, patch.blendMode, image, patch.width, patch.height]);
+    }, [patch.brightness, patch.contrast, patch.blur, patch.noise, patch.width, patch.height, isChanging]);
 
     return (
         <KonvaImage
@@ -91,7 +92,7 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
             // Visual Properties
             opacity={patch.opacity ?? 1}
             globalCompositeOperation={patch.blendMode ?? 'normal'}
-            filters={[Konva.Filters.Brighten, Konva.Filters.Contrast, Konva.Filters.Blur, Konva.Filters.Noise]}
+            filters={isChanging ? [] : [Konva.Filters.Brighten, Konva.Filters.Contrast, Konva.Filters.Blur, Konva.Filters.Noise]}
             brightness={(patch.brightness - 100) / 100} // Konva takes -1 to 1
             contrast={(patch.contrast - 100) / 100} // Konva takes -100 to 100 usually, but let's check docs. 
             // Konva Contrast: -100 to 100 generally. Standard is 0. 
@@ -100,13 +101,17 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
             noise={patch.noise ?? 0}
             imageSmoothingEnabled={false} // Disable smoothing for crisp rendering
 
+            onDragStart={() => setIsChanging(true)}
             onDragEnd={(e) => {
+                setIsChanging(false);
                 onChange({
                     x: e.target.x(),
                     y: e.target.y(),
                 });
             }}
+            onTransformStart={() => setIsChanging(true)}
             onTransformEnd={(e) => {
+                setIsChanging(false);
                 const node = shapeRef.current;
                 const scaleX = node.scaleX();
                 const scaleY = node.scaleY();
@@ -128,6 +133,63 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
 };
 
 export default function CanvasPdfEditor() {
+    // Add slider styles to head
+    useEffect(() => {
+        if (typeof document !== 'undefined') {
+            const style = document.createElement('style');
+            style.textContent = `
+                .slider-thumb::-webkit-slider-thumb {
+                    appearance: none;
+                    height: 16px;
+                    width: 16px;
+                    border-radius: 50%;
+                    background: #6366f1;
+                    cursor: pointer;
+                    box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+                    border: 2px solid #ffffff;
+                    transition: background-color 0.2s ease;
+                }
+                .slider-thumb::-webkit-slider-thumb:hover {
+                    background: #5856eb;
+                    transform: scale(1.1);
+                }
+                .slider-thumb::-webkit-slider-thumb:active {
+                    background: #4f46e5;
+                    transform: scale(1.05);
+                }
+                .slider-thumb::-moz-range-thumb {
+                    appearance: none;
+                    height: 16px;
+                    width: 16px;
+                    border-radius: 50%;
+                    background: #6366f1;
+                    cursor: pointer;
+                    border: 2px solid #ffffff;
+                    box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+                }
+                .slider-thumb::-moz-range-thumb:hover {
+                    background: #5856eb;
+                }
+                .slider-thumb::-moz-range-thumb:active {
+                    background: #4f46e5;
+                }
+                .slider-track::-webkit-slider-track {
+                    appearance: none;
+                    height: 100%;
+                    border-radius: inherit;
+                }
+                .slider-track::-moz-range-track {
+                    height: 100%;
+                    border-radius: inherit;
+                    border: none;
+                    background: transparent;
+                }
+            `;
+            document.head.appendChild(style);
+            return () => document.head.removeChild(style);
+        }
+    }, []);
+
     const [file, setFile] = useState(null);
     const [numPages, setNumPages] = useState(0);
     const [pageCanvases, setPageCanvases] = useState({}); // Stores rendered PDF canvases { pageNum: canvas }
@@ -375,35 +437,65 @@ export default function CanvasPdfEditor() {
             for (let i = 0; i < pageOrder.length; i++) {
                 const originalPageNum = pageOrder[i];
                 const page = pages[i]; // Use index in new PDF
+                const pageCanvas = pageCanvases[originalPageNum];
+
+                if (!pageCanvas) continue;
+
+                // Get PDF page dimensions and canvas dimensions for scaling
+                const { width: pdfWidth, height: pdfHeight } = page.getSize();
+                const canvasWidth = pageCanvas.width;
+                const canvasHeight = pageCanvas.height;
+
+                // Calculate scaling factors
+                const scaleX = pdfWidth / canvasWidth;
+                const scaleY = pdfHeight / canvasHeight;
 
                 // Find patches for the original page number
                 const pagePatches = patches.filter(p => p.page === originalPageNum);
 
                 for (const patch of pagePatches) {
-                    // Convert data URL to image bytes
-                    const imageBytes = await fetch(patch.image).then(res => res.arrayBuffer());
+                    try {
+                        // Convert data URL to image bytes
+                        const imageBytes = await fetch(patch.image).then(res => res.arrayBuffer());
 
-                    // Embed image in PDF
-                    let embeddedImage;
-                    if (patch.image.startsWith('data:image/png')) {
-                        embeddedImage = await pdfDoc.embedPng(imageBytes);
-                    } else {
-                        embeddedImage = await pdfDoc.embedJpg(imageBytes);
+                        // Embed image in PDF
+                        let embeddedImage;
+                        if (patch.image.startsWith('data:image/png')) {
+                            embeddedImage = await pdfDoc.embedPng(imageBytes);
+                        } else {
+                            embeddedImage = await pdfDoc.embedJpg(imageBytes);
+                        }
+
+                        // Convert Konva coordinates to PDF coordinates
+                        // Konva uses top-left origin, PDF uses bottom-left origin
+                        // Scale from canvas resolution to PDF resolution
+                        const pdfX = patch.x * scaleX;
+                        const pdfY = pdfHeight - (patch.y * scaleY) - (patch.height * scaleY);
+                        const patchWidth = patch.width * scaleX;
+                        const patchHeight = patch.height * scaleY;
+
+                        // Apply rotation if present
+                        let rotationOptions = undefined;
+                        if (patch.rotation && Math.abs(patch.rotation) > 0.1) {
+                            rotationOptions = {
+                                type: 'degrees',
+                                angle: -patch.rotation // Negative to match Konva rotation direction
+                            };
+                        }
+
+                        // Draw image on page with proper coordinate conversion
+                        page.drawImage(embeddedImage, {
+                            x: pdfX,
+                            y: pdfY,
+                            width: patchWidth,
+                            height: patchHeight,
+                            rotate: rotationOptions,
+                            opacity: patch.opacity ?? 1,
+                        });
+                    } catch (patchError) {
+                        console.warn('Failed to export patch:', patch.id, patchError);
+                        // Continue with other patches even if one fails
                     }
-
-                    // Get page dimensions
-                    const { height: pageHeight } = page.getSize();
-
-                    // Draw image on page (coordinates are already page-relative)
-                    // Note: PDF coordinates start from bottom-left, Konva from top-left
-                    page.drawImage(embeddedImage, {
-                        x: patch.x,
-                        y: pageHeight - patch.y - patch.height, // Flip Y coordinate
-                        width: patch.width,
-                        height: patch.height,
-                        rotate: patch.rotation ? { type: 'degrees', angle: -patch.rotation } : undefined,
-                        opacity: patch.opacity ?? 1,
-                    });
                 }
             }
 
@@ -421,6 +513,23 @@ export default function CanvasPdfEditor() {
             alert('Failed to export PDF: ' + error.message);
         }
     };
+
+    // Memoize the Heavy PDF Layer
+    const backgroundPDF = useMemo(() => {
+        if (!pageCanvases[currentPage]) return null;
+        return (
+            <KonvaImage
+                image={pageCanvases[currentPage]}
+                x={0}
+                y={0}
+                listening={false} // Optimization: Don't catch mouse events on the background
+                perfectDrawEnabled={false} // Performance boost
+                shadowColor="black"
+                shadowBlur={20}
+                shadowOpacity={0.3}
+            />
+        );
+    }, [pageCanvases, currentPage]);
 
     return (
         <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden select-none">
@@ -480,16 +589,7 @@ export default function CanvasPdfEditor() {
                 >
                     <Layer>
                         {/* PDF Page - Single Page View */}
-                        {pageCanvases[currentPage] && (
-                            <KonvaImage
-                                image={pageCanvases[currentPage]}
-                                x={0}
-                                y={0}
-                                shadowColor="black"
-                                shadowBlur={20}
-                                shadowOpacity={0.3}
-                            />
-                        )}
+                        {backgroundPDF}
 
                         {/* Patches - Only for current page */}
                         {patches
@@ -528,6 +628,7 @@ export default function CanvasPdfEditor() {
                     <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
                         <PropertiesPanel
                             patch={patches.find(p => p.id === selectedId)}
+                            stageRef={stageRef}
                             onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
                             onDelete={() => {
                                 setPatches(ps => ps.filter(p => p.id !== selectedId));
@@ -625,13 +726,68 @@ function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
     );
 }
 
-function PropertiesPanel({ patch, onUpdate, onDelete }) {
+function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
+    // Use refs to track current values without causing re-renders
+    const valuesRef = useRef({
+        opacity: patch.opacity ?? 1,
+        brightness: patch.brightness ?? 100,
+        contrast: patch.contrast ?? 100,
+        blur: patch.blur ?? 0,
+        noise: patch.noise ?? 0,
+    });
+
+    const isDraggingRef = useRef(false);
+    const displayRefs = useRef({});
+
+    // Imperative slider update that directly manipulates Konva nodes
+    const handleSliderInput = useCallback((effect, val) => {
+        // Store value in ref
+        valuesRef.current[effect] = val;
+
+        // Update display text immediately
+        if (displayRefs.current[effect]) {
+            if (effect === 'opacity') {
+                displayRefs.current[effect].textContent = `${Math.round(val * 100)}%`;
+            } else if (effect === 'noise') {
+                displayRefs.current[effect].textContent = val.toFixed(2);
+            } else {
+                displayRefs.current[effect].textContent = Math.round(val);
+            }
+        }
+
+        if (!stageRef.current) return;
+        
+        const stage = stageRef.current;
+        const node = stage.findOne(`.patch-${patch.id}`);
+        
+        if (node) {
+            // Update the Konva node directly (Instant visual feedback)
+            if (effect === 'opacity') node.opacity(val);
+            if (effect === 'brightness') node.brightness((val - 100) / 100);
+            if (effect === 'contrast') node.contrast((val - 100) / 100);
+            if (effect === 'blur') node.blurRadius(val);
+            if (effect === 'noise') node.noise(val);
+            
+            // Request a redraw of the layer only
+            node.getLayer().batchDraw();
+        }
+    }, [patch.id, stageRef]);
+
+    // Only update React state when dragging ends
+    const handleSliderChange = useCallback((effect, val) => {
+        if (!isDraggingRef.current) {
+            onUpdate({ [effect]: val });
+        }
+    }, [onUpdate]);
+
     const Row = ({ label, children }) => (
         <div className="mb-6 last:mb-0">
             <label className="text-[10px] text-neutral-500 uppercase font-bold tracking-widest block mb-2">{label}</label>
             {children}
         </div>
     );
+
+    const opacityPercent = Math.round((patch.opacity ?? 1) * 100);
 
     return (
         <div>
@@ -651,9 +807,39 @@ function PropertiesPanel({ patch, onUpdate, onDelete }) {
 
             <Row label="Opacity">
                 <div className="flex items-center gap-3">
-                    <input type="range" min="0" max="1" step="0.01" value={patch.opacity ?? 1}
-                        onChange={e => onUpdate({ opacity: Number(e.target.value) })} className="flex-1 h-1 bg-neutral-700 rounded-full appearance-none accent-indigo-500" />
-                    <span className="w-8 text-right text-xs text-neutral-400">{Math.round((patch.opacity ?? 1) * 100)}%</span>
+                    <input 
+                        type="range" 
+                        min="0" 
+                        max="1" 
+                        step="0.01" 
+                        defaultValue={patch.opacity ?? 1}
+                        onMouseDown={() => isDraggingRef.current = true}
+                        onMouseUp={() => {
+                            isDraggingRef.current = false;
+                            onUpdate({ opacity: valuesRef.current.opacity });
+                        }}
+                        onTouchStart={() => isDraggingRef.current = true}
+                        onTouchEnd={() => {
+                            isDraggingRef.current = false;
+                            onUpdate({ opacity: valuesRef.current.opacity });
+                        }}
+                        onInput={(e) => {
+                            const val = Number(e.target.value);
+                            // Update gradient immediately via style
+                            e.target.style.background = `linear-gradient(to right, #6366f1 0%, #6366f1 ${val * 100}%, #404040 ${val * 100}%, #404040 100%)`;
+                            handleSliderInput('opacity', val);
+                        }}
+                        className="flex-1 h-3 bg-neutral-700 rounded-full appearance-none cursor-pointer focus:outline-none slider-thumb slider-track"
+                        style={{
+                            background: `linear-gradient(to right, #6366f1 0%, #6366f1 ${opacityPercent}%, #404040 ${opacityPercent}%, #404040 100%)`
+                        }}
+                    />
+                    <span 
+                        ref={el => displayRefs.current.opacity = el}
+                        className="w-8 text-right text-xs text-neutral-400"
+                    >
+                        {opacityPercent}%
+                    </span>
                 </div>
             </Row>
 
@@ -677,15 +863,37 @@ function PropertiesPanel({ patch, onUpdate, onDelete }) {
                             <div key={effect} className="space-y-1">
                                 <div className="flex justify-between text-[10px] text-neutral-400 capitalize">
                                     <span>{effect}</span>
-                                    <span>{effect === 'noise' ? val.toFixed(2) : val}</span>
+                                    <span ref={el => displayRefs.current[effect] = el}>
+                                        {effect === 'noise' ? val.toFixed(2) : Math.round(val)}
+                                    </span>
                                 </div>
-                                <input type="range"
+                                <input 
+                                    type="range"
                                     min={min}
                                     max={max}
                                     step={effect === 'noise' ? 0.05 : 1}
-                                    value={val}
-                                    onChange={e => onUpdate({ [effect]: Number(e.target.value) })}
-                                    className="w-full h-1 bg-neutral-700 rounded-full appearance-none accent-indigo-500"
+                                    defaultValue={val}
+                                    onMouseDown={() => isDraggingRef.current = true}
+                                    onMouseUp={() => {
+                                        isDraggingRef.current = false;
+                                        onUpdate({ [effect]: valuesRef.current[effect] });
+                                    }}
+                                    onTouchStart={() => isDraggingRef.current = true}
+                                    onTouchEnd={() => {
+                                        isDraggingRef.current = false;
+                                        onUpdate({ [effect]: valuesRef.current[effect] });
+                                    }}
+                                    onInput={(e) => {
+                                        const val = Number(e.target.value);
+                                        const percent = ((val - min) / (max - min)) * 100;
+                                        // Update gradient immediately via style
+                                        e.target.style.background = `linear-gradient(to right, #6366f1 0%, #6366f1 ${percent}%, #404040 ${percent}%, #404040 100%)`;
+                                        handleSliderInput(effect, val);
+                                    }}
+                                    className="w-full h-2 bg-neutral-700 rounded-full appearance-none cursor-pointer focus:outline-none slider-thumb slider-track"
+                                    style={{
+                                        background: `linear-gradient(to right, #6366f1 0%, #6366f1 ${((val - min) / (max - min)) * 100}%, #404040 ${((val - min) / (max - min)) * 100}%, #404040 100%)`
+                                    }}
                                 />
                             </div>
                         );
