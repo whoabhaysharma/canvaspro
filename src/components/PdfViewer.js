@@ -29,7 +29,7 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
             shapeRef.current.cache(); // Required for filters
             shapeRef.current.getLayer().batchDraw(); // Update layer
         }
-    }, [patch.brightness, patch.contrast, patch.blur, patch.blendMode, image]);
+    }, [patch.brightness, patch.contrast, patch.blur, patch.noise, patch.blendMode, image, patch.width, patch.height]);
 
     return (
         <KonvaImage
@@ -48,12 +48,13 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
             // Visual Properties
             opacity={patch.opacity ?? 1}
             globalCompositeOperation={patch.blendMode ?? 'normal'}
-            filters={[Konva.Filters.Brighten, Konva.Filters.Contrast, Konva.Filters.Blur]}
+            filters={[Konva.Filters.Brighten, Konva.Filters.Contrast, Konva.Filters.Blur, Konva.Filters.Noise]}
             brightness={(patch.brightness - 100) / 100} // Konva takes -1 to 1
             contrast={(patch.contrast - 100) / 100} // Konva takes -100 to 100 usually, but let's check docs. 
             // Konva Contrast: -100 to 100 generally. Standard is 0. 
             // Our slider is 0-200, default 100. So (val - 100).
             blurRadius={patch.blur ?? 0}
+            noise={patch.noise ?? 0}
 
             onDragEnd={(e) => {
                 onChange({
@@ -142,14 +143,16 @@ export default function CanvasPdfEditor() {
 
     const handleWheel = (e) => {
         e.evt.preventDefault();
-        const scaleBy = 1.05;
+        const scaleBy = 1.02; // Smaller increment for smoother zoom
         const stage = stageRef.current;
         const oldScale = stage.scaleX();
         const pointer = stage.getPointerPosition();
 
         if (e.evt.ctrlKey || e.evt.metaKey) {
-            // ZOOM
-            const newScale = e.evt.deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
+            // ZOOM with limits
+            let newScale = e.evt.deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
+            newScale = Math.max(0.1, Math.min(5, newScale)); // Limit zoom between 10% and 500%
+
             const mousePointTo = {
                 x: (pointer.x - stage.x()) / oldScale,
                 y: (pointer.y - stage.y()) / oldScale,
@@ -162,11 +165,12 @@ export default function CanvasPdfEditor() {
 
             setStage({ scale: newScale, x: newPos.x, y: newPos.y });
         } else {
-            // PAN
+            // PAN - smoother scrolling
+            const panSpeed = 1.0;
             setStage(prev => ({
                 ...prev,
-                x: prev.x - e.evt.deltaX,
-                y: prev.y - e.evt.deltaY
+                x: prev.x - e.evt.deltaX * panSpeed,
+                y: prev.y - e.evt.deltaY * panSpeed
             }));
         }
     };
@@ -408,12 +412,16 @@ export default function CanvasPdfEditor() {
                     </Layer>
                 </Stage>
 
-                {/* Properties Panel Overlay */}
+                {/* Properties Panel Sidebar */}
                 {selectedId && patches.find(p => p.id === selectedId) && (
-                    <div className="absolute right-4 top-4 w-64 bg-neutral-900/90 backdrop-blur border border-white/10 rounded-xl p-4 shadow-2xl">
+                    <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
                         <PropertiesPanel
                             patch={patches.find(p => p.id === selectedId)}
                             onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
+                            onDelete={() => {
+                                setPatches(ps => ps.filter(p => p.id !== selectedId));
+                                setSelectedId(null);
+                            }}
                         />
                     </div>
                 )}
@@ -470,9 +478,9 @@ function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
     );
 }
 
-function PropertiesPanel({ patch, onUpdate }) {
+function PropertiesPanel({ patch, onUpdate, onDelete }) {
     const Row = ({ label, children }) => (
-        <div className="mb-4 last:mb-0">
+        <div className="mb-6 last:mb-0">
             <label className="text-[10px] text-neutral-500 uppercase font-bold tracking-widest block mb-2">{label}</label>
             {children}
         </div>
@@ -480,33 +488,69 @@ function PropertiesPanel({ patch, onUpdate }) {
 
     return (
         <div>
-            <h2 className="text-xs font-bold border-b border-white/10 pb-2 mb-4 text-neutral-300">LAYER PROPERTIES</h2>
+            <div className="flex items-center justify-between border-b border-white/10 pb-4 mb-6">
+                <h2 className="text-sm font-bold text-white tracking-tight">PROPERTIES</h2>
+                <button
+                    onClick={onDelete}
+                    className="px-3 py-1.5 bg-red-600/10 hover:bg-red-600/20 border border-red-600/30 rounded-lg text-xs text-red-400 transition-colors flex items-center gap-1.5"
+                    title="Delete patch"
+                >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                    Delete
+                </button>
+            </div>
+
             <Row label="Opacity">
-                <input type="range" min="0" max="1" step="0.01" value={patch.opacity ?? 1}
-                    onChange={e => onUpdate({ opacity: Number(e.target.value) })} className="w-full accent-indigo-500 h-1 bg-white/10 rounded-full appearance-none" />
-            </Row>
-            <Row label="Blend Mode">
-                <select value={patch.blendMode ?? 'normal'} onChange={e => onUpdate({ blendMode: e.target.value })}
-                    className="w-full bg-neutral-800 rounded p-1.5 text-xs border border-white/10 text-neutral-300 outline-none focus:border-indigo-500">
-                    {['normal', 'multiply', 'screen', 'overlay', 'darken', 'difference', 'lighten'].map(m => <option key={m} value={m}>{m}</option>)}
-                </select>
-            </Row>
-            <Row label="Adjustments">
-                <div className="space-y-3">
-                    {['brightness', 'contrast', 'blur'].map(effect => (
-                        <div key={effect} className="flex items-center gap-2">
-                            <span className="text-[10px] w-12 text-neutral-400 capitalize">{effect}</span>
-                            <input type="range"
-                                min={effect === 'blur' ? 0 : 0}
-                                max={effect === 'blur' ? 20 : 200}
-                                value={patch[effect] ?? (effect === 'blur' ? 0 : 100)}
-                                onChange={e => onUpdate({ [effect]: Number(e.target.value) })}
-                                className="flex-1 h-1 accent-indigo-500 bg-white/10 rounded-full appearance-none"
-                            />
-                        </div>
-                    ))}
+                <div className="flex items-center gap-3">
+                    <input type="range" min="0" max="1" step="0.01" value={patch.opacity ?? 1}
+                        onChange={e => onUpdate({ opacity: Number(e.target.value) })} className="flex-1 h-1 bg-neutral-700 rounded-full appearance-none accent-indigo-500" />
+                    <span className="w-8 text-right text-xs text-neutral-400">{Math.round((patch.opacity ?? 1) * 100)}%</span>
                 </div>
             </Row>
+
+            <Row label="Blend Mode">
+                <select value={patch.blendMode ?? 'normal'} onChange={e => onUpdate({ blendMode: e.target.value })}
+                    className="w-full bg-neutral-800 rounded-lg p-2.5 text-xs border border-neutral-700 text-neutral-300 outline-none focus:border-indigo-500 transition-colors">
+                    {['normal', 'multiply', 'screen', 'overlay', 'darken', 'difference', 'lighten'].map(m => <option key={m} value={m}>{m.toUpperCase()}</option>)}
+                </select>
+            </Row>
+
+            <Row label="Effects">
+                <div className="space-y-4">
+                    {['brightness', 'contrast', 'blur', 'noise'].map(effect => {
+                        let min = 0, max = 200, def = 100;
+                        if (effect === 'blur') { max = 20; def = 0; }
+                        if (effect === 'noise') { max = 1; def = 0; }
+
+                        const val = patch[effect] ?? def;
+
+                        return (
+                            <div key={effect} className="space-y-1">
+                                <div className="flex justify-between text-[10px] text-neutral-400 capitalize">
+                                    <span>{effect}</span>
+                                    <span>{effect === 'noise' ? val.toFixed(2) : val}</span>
+                                </div>
+                                <input type="range"
+                                    min={min}
+                                    max={max}
+                                    step={effect === 'noise' ? 0.05 : 1}
+                                    value={val}
+                                    onChange={e => onUpdate({ [effect]: Number(e.target.value) })}
+                                    className="w-full h-1 bg-neutral-700 rounded-full appearance-none accent-indigo-500"
+                                />
+                            </div>
+                        );
+                    })}
+                </div>
+            </Row>
+
+            <div className="mt-8 pt-6 border-t border-white/5">
+                <p className="text-[10px] text-neutral-600 leading-relaxed">
+                    Adjust layer properties to blend patches seamlessly with the document.
+                </p>
+            </div>
         </div>
     );
 }
