@@ -1,379 +1,417 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { Document, pdfjs } from "react-pdf";
-import {
-    DndContext,
-    closestCenter,
-    pointerWithin,
-    KeyboardSensor,
-    PointerSensor,
-    useSensor,
-    useSensors,
-    DragOverlay,
-} from "@dnd-kit/core";
-import {
-    arrayMove,
-    SortableContext,
-    sortableKeyboardCoordinates,
-    horizontalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { Loader2, Upload } from "lucide-react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { Document, Page, pdfjs } from "react-pdf";
+import { ZoomIn, ZoomOut, Download, X, Scan, Upload, Loader2, GripVertical, Trash2, Send } from "lucide-react";
+import Moveable from "react-moveable";
+import { PDFDocument } from "pdf-lib";
+import { httpsCallable } from "firebase/functions";
+import { functions } from "@/lib/firebase";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
-import PdfToolbar from "./pdf-viewer/PdfToolbar";
-import SortablePage from "./pdf-viewer/SortablePage";
-import Minimap from "./pdf-viewer/Minimap";
-import usePdfExport from "./pdf-viewer/hooks/usePdfExport";
-import PatchToolbar from "./pdf-viewer/PatchToolbar";
-
+// Set worker path
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-export default function PdfViewer() {
+// --- Main Component ---
+export default function AdvancedPdfViewer() {
     const [file, setFile] = useState(null);
-    const [numPages, setNumPages] = useState(null);
-    const [pageOrder, setPageOrder] = useState([]); // Array of original page numbers
-
-    // View State: x, y (translation), scale
-    const [viewState, setViewState] = useState({ x: 0, y: 0, scale: 0.8 });
-    const [debouncedScale, setDebouncedScale] = useState(0.8);
-
-    // Debounce scale for high-res rendering
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            setDebouncedScale(viewState.scale);
-        }, 300);
-
-        return () => clearTimeout(timer);
-    }, [viewState.scale]);
-
-    // AI / Selection State
-
-    const [activePatchId, setActivePatchId] = useState(null);
-
+    const [numPages, setNumPages] = useState(0);
+    const [scale, setScale] = useState(1.0);
+    const [isSelectionMode, setIsSelectionMode] = useState(false);
     const [patches, setPatches] = useState([]);
+    const [activePatchId, setActivePatchId] = useState(null);
+    const [pageDims, setPageDims] = useState({});
+    const [pendingSelection, setPendingSelection] = useState(null);
+    const [isGenerating, setIsGenerating] = useState(false);
 
-    const handlePatchUpdate = (patchId, updates) => {
-        setPatches(prev => prev.map(p =>
-            p.id === patchId ? { ...p, ...updates } : p
-        ));
-    };
+    const containerRef = useRef(null);
+    const pageRefs = useRef({});
 
-    const activePatch = patches.find(p => p.id === activePatchId);
+    // --- Image Generation Logic ---
+    const captureSelection = useCallback(async (pageNum, rect) => {
+        const pageWrapper = pageRefs.current[pageNum];
+        if (!pageWrapper) {
+            console.error('Page wrapper not found for page:', pageNum);
+            return null;
+        }
 
+        const canvas = pageWrapper.querySelector("canvas");
+        if (!canvas) {
+            console.error('Canvas not found for page:', pageNum);
+            return null;
+        }
 
-    const [pageDims, setPageDims] = useState({}); // { [pageNumber]: { width, height } }
+        console.log('Capturing selection:', {
+            pageNum,
+            rect,
+            canvasSize: { width: canvas.width, height: canvas.height },
+            pageDims: pageDims[pageNum]
+        });
 
-    // Use Custom Hooks
-    const { isExporting, handleExportPdf } = usePdfExport(file, pageOrder, pageDims, patches);
+        // Calculate the scale ratio between canvas and displayed page
+        const pageDim = pageDims[pageNum];
+        if (!pageDim) {
+            console.error('Page dimensions not found for page:', pageNum);
+            return null;
+        }
 
+        // The canvas internal resolution vs displayed size
+        const scaleX = canvas.width / pageDim.width;
+        const scaleY = canvas.height / pageDim.height;
 
-    // Drag and Drop Sensors
-    const sensors = useSensors(
-        useSensor(PointerSensor, {
-            activationConstraint: {
-                distance: 8, // Avoid accidental drags
-            },
-        }),
-        useSensor(KeyboardSensor, {
-            coordinateGetter: sortableKeyboardCoordinates,
-        })
-    );
+        console.log('Scale ratios:', { scaleX, scaleY });
 
-    const onFileChange = (event) => {
-        const { files } = event.target;
-        if (files && files[0]) {
-            setFile(files[0]);
+        // Create a canvas for the cropped region
+        const cropCanvas = document.createElement("canvas");
+        cropCanvas.width = rect.width * scaleX;
+        cropCanvas.height = rect.height * scaleY;
+
+        const ctx = cropCanvas.getContext("2d");
+        if (!ctx) return null;
+
+        // Draw the selected region from the source canvas
+        ctx.drawImage(
+            canvas,
+            rect.x * scaleX,  // Source X
+            rect.y * scaleY,  // Source Y
+            rect.width * scaleX,  // Source width
+            rect.height * scaleY, // Source height
+            0,  // Dest X
+            0,  // Dest Y
+            cropCanvas.width,  // Dest width
+            cropCanvas.height  // Dest height
+        );
+
+        const dataURL = cropCanvas.toDataURL("image/png", 1.0);
+        console.log('Captured image data URL length:', dataURL.length);
+        console.log('Captured image dimensions:', { width: cropCanvas.width, height: cropCanvas.height });
+
+        return dataURL;
+    }, [pageDims]);
+
+    // --- Handlers ---
+    const onFileChange = (e) => {
+        if (e.target.files?.[0]) {
+            setFile(e.target.files[0]);
             setPatches([]);
-            setActivePatchId(null);
-            setPageOrder([]);
-            setViewState({ x: 0, y: 0, scale: 0.8 });
-            setDebouncedScale(0.8);
         }
     };
 
-    const onDocumentLoadSuccess = ({ numPages }) => {
-        setNumPages(numPages);
-        // Initialize order: [1, 2, 3, ... numPages]
-        setPageOrder(Array.from({ length: numPages }, (_, i) => i + 1));
-    };
-
-    const handleDragEnd = (event) => {
-        const { active, over } = event;
-        if (active.id !== over?.id) {
-            setPageOrder((items) => {
-                const oldIndex = items.indexOf(active.id);
-                const newIndex = items.indexOf(over.id);
-                return arrayMove(items, oldIndex, newIndex);
+    const handleSelection = async (pageNum, rect) => {
+        const imageData = await captureSelection(pageNum, rect);
+        if (imageData) {
+            // Store the selection and show prompt popup
+            setPendingSelection({
+                pageNum,
+                rect,
+                imageData
             });
         }
     };
 
-    const onPageLoad = (pageNum, width, height, originalWidth, originalHeight) => {
-        setPageDims(prev => ({
-            ...prev,
-            [pageNum]: {
-                width,
-                height,
-                pdfWidth: originalWidth,
-                pdfHeight: originalHeight
-            }
-        }));
-    };
+    const handleGenerateImage = async (prompt) => {
+        if (!pendingSelection) return;
 
+        setIsGenerating(true);
+        try {
+            const generateImage = httpsCallable(functions, 'generateImage');
+            const result = await generateImage({
+                image: pendingSelection.imageData,
+                prompt: prompt
+            });
 
+            if (result.data.success) {
+                console.log('✅ Image generated successfully');
+                console.log('MIME Type:', result.data.mimeType);
+                console.log('Image data length:', result.data.image?.length);
 
+                const generatedImageData = `data:${result.data.mimeType};base64,${result.data.image}`;
+                console.log('Data URL prefix:', generatedImageData.substring(0, 50));
 
-    // --- Canvas Panning & Zooming Logic ---
-    const containerRef = useRef(null);
-    const contentRef = useRef(null);
-    const [isPanning, setIsPanning] = useState(false);
-    const isSpacePressed = useRef(false);
-    const lastMousePos = useRef({ x: 0, y: 0 });
+                const newPatch = {
+                    id: Date.now().toString(),
+                    page: pendingSelection.pageNum,
+                    ...pendingSelection.rect,
+                    image: generatedImageData,
+                    rotation: 0,
+                };
 
-    // Handle Spacebar for Panning
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if (e.code === 'Space' && !e.repeat && !e.target.matches('input, textarea')) {
-                isSpacePressed.current = true;
-                document.body.style.cursor = 'grab';
-            }
-        };
-        const handleKeyUp = (e) => {
-            if (e.code === 'Space') {
-                isSpacePressed.current = false;
-                document.body.style.cursor = '';
-                if (isPanning) setIsPanning(false);
-            }
-        };
+                console.log('Patch created:', { id: newPatch.id, page: newPatch.page, rect: { x: newPatch.x, y: newPatch.y, width: newPatch.width, height: newPatch.height } });
 
-        window.addEventListener('keydown', handleKeyDown);
-        window.addEventListener('keyup', handleKeyUp);
-        return () => {
-            window.removeEventListener('keydown', handleKeyDown);
-            window.removeEventListener('keyup', handleKeyUp);
-        };
-    }, [isPanning]);
-
-    // Native Wheel Listener for Smooth Zooming
-    useEffect(() => {
-        const container = containerRef.current;
-        if (!container) return;
-
-        const handleWheel = (e) => {
-            e.preventDefault();
-
-            if (e.ctrlKey || e.metaKey) {
-                // Zoom
-                const zoomSensitivity = 0.002;
-                const delta = -e.deltaY * zoomSensitivity;
-
-                setViewState(prev => {
-                    const rect = container.getBoundingClientRect();
-                    const mouseX = e.clientX - rect.left;
-                    const mouseY = e.clientY - rect.top;
-
-                    // Calculate new scale with clamping
-                    const newScale = Math.min(Math.max(0.1, prev.scale + delta), 5); // 0.1x to 5x
-
-                    // Calculate translation to keep mouse anchor point stable
-                    // Formula: T_new = P_mouse - (P_mouse - T_old) * (Scale_new / Scale_old)
-                    const scaleRatio = newScale / prev.scale;
-                    const newX = mouseX - (mouseX - prev.x) * scaleRatio;
-                    const newY = mouseY - (mouseY - prev.y) * scaleRatio;
-
-                    return { x: newX, y: newY, scale: newScale };
-                });
+                setPatches((prev) => [...prev, newPatch]);
+                setActivePatchId(newPatch.id);
+                setPendingSelection(null);
+                setIsSelectionMode(false);
             } else {
-                // Pan
-                setViewState(prev => ({
-                    ...prev,
-                    x: prev.x - e.deltaX,
-                    y: prev.y - e.deltaY
-                }));
+                throw new Error(result.data.error || "Generation failed");
             }
-        };
-
-        container.addEventListener('wheel', handleWheel, { passive: false });
-        return () => container.removeEventListener('wheel', handleWheel);
-    }, []);
-
-    const onPointerDown = (e) => {
-        // Allow panning if Space is pressed OR Middle Mouse button
-        const isMiddleClick = e.button === 1;
-        if (isSpacePressed.current || isMiddleClick) {
-            e.preventDefault();
-            setIsPanning(true);
-            lastMousePos.current = { x: e.clientX, y: e.clientY };
-            document.body.style.cursor = 'grabbing';
+        } catch (error) {
+            console.error("Image generation error:", error);
+            alert("Failed to generate image: " + error.message);
+        } finally {
+            setIsGenerating(false);
         }
     };
 
-    const onPointerMove = (e) => {
-        if (!isPanning) return;
-        e.preventDefault();
-
-        const deltaX = e.clientX - lastMousePos.current.x;
-        const deltaY = e.clientY - lastMousePos.current.y;
-
-        lastMousePos.current = { x: e.clientX, y: e.clientY };
-
-        setViewState(prev => ({
-            ...prev,
-            x: prev.x + deltaX,
-            y: prev.y + deltaY
-        }));
+    const handleCancelPrompt = () => {
+        setPendingSelection(null);
     };
-
-    const onPointerUp = () => {
-        if (isPanning) {
-            setIsPanning(false);
-            document.body.style.cursor = isSpacePressed.current ? 'grab' : '';
-        }
-    };
-
-    // Global Pointer Move/Up listeners to handle dragging outside container
-    useEffect(() => {
-        window.addEventListener('pointermove', onPointerMove, { passive: false });
-        window.addEventListener('pointerup', onPointerUp);
-        return () => {
-            window.removeEventListener('pointermove', onPointerMove);
-            window.removeEventListener('pointerup', onPointerUp);
-        };
-    }, [isPanning]);
-
 
     return (
-        <div className="fixed inset-0 h-full w-full bg-neutral-950 flex flex-col overflow-hidden">
-            <PdfToolbar
-                file={file}
-                viewState={viewState}
-                setViewState={setViewState}
-                isExporting={isExporting}
-                handleExportPdf={handleExportPdf}
-                setFile={setFile}
-            />
-
-            {/* Main Area */}
-            {/* Main Content Area (Split View) */}
-            <div className="flex flex-row flex-1 overflow-hidden relative">
-
-                {/* PDF Canvas Area */}
-                <div
-                    ref={containerRef}
-                    className="flex-1 bg-neutral-900/50 overflow-hidden relative outline-none"
-                    onPointerDown={onPointerDown}
-                >
-                    {!file ? (
-                        <div className="h-full flex items-center justify-center">
-                            <label className="flex flex-col items-center justify-center w-[400px] h-64 border border-dashed border-neutral-700 rounded-2xl hover:border-indigo-500 hover:bg-white/5 transition-all cursor-pointer group">
-                                <input type="file" className="hidden" accept=".pdf" onChange={onFileChange} />
-                                <div className="p-4 bg-neutral-800 rounded-full mb-4 group-hover:scale-110 transition-transform">
-                                    <Upload size={24} className="text-neutral-400 group-hover:text-indigo-400" />
-                                </div>
-                                <span className="text-neutral-300 font-medium">Upload PDF</span>
-                            </label>
-                        </div>
-                    ) : (
-                        <div
-                            ref={contentRef}
-                            className="min-h-full flex flex-col items-center pt-8 pb-32 origin-top-left will-change-transform"
-                            style={{
-                                transform: `translate(${viewState.x}px, ${viewState.y}px) scale(${viewState.scale})`,
-                                transformOrigin: '0 0',
-                                width: 'max-content',
-                                height: '100%'
-                            }}
-                        >
-                            <Document
-                                file={file}
-                                onLoadSuccess={onDocumentLoadSuccess}
-                                className="w-max flex flex-row"
-                                loading={
-                                    <div className="flex flex-col items-center gap-4 mt-20">
-                                        <div className="w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-                                        <div className="text-neutral-400 font-mono text-sm animate-pulse">Loading PDF...</div>
-                                    </div>
-                                }
-                                error={
-                                    <div className="text-red-400 font-mono mt-20 bg-red-500/10 px-6 py-4 px-4 rounded-xl border border-red-500/20">
-                                        Failed to load PDF
-                                    </div>
-                                }
-                            >
-                                <DndContext
-                                    sensors={sensors}
-                                    collisionDetection={pointerWithin}
-                                    onDragEnd={handleDragEnd}
-                                >
-                                    <SortableContext
-                                        items={pageOrder}
-                                        strategy={horizontalListSortingStrategy}
-                                    >
-                                        <div className="flex flex-row gap-8 flex-nowrap">
-                                            {pageOrder.map((pageNum) => {
-                                                return (
-                                                    <SortablePage
-                                                        key={pageNum}
-                                                        pageNumber={pageNum}
-                                                        scale={viewState.scale}
-                                                        renderScale={debouncedScale}
-                                                        patches={patches}
-                                                        onPatchDelete={(id) => setPatches(p => p.filter(pt => pt.id !== id))}
-                                                        onPatchUpdate={handlePatchUpdate}
-                                                        onLoadSuccess={(page, width, height) => {
-                                                            setPageDims(prev => ({
-                                                                ...prev,
-                                                                [pageNum]: { width, height, pdfWidth: width, pdfHeight: height }
-                                                            }));
-                                                        }}
-                                                        pageDims={pageDims}
-                                                        activePatchId={activePatchId}
-                                                        onPatchSelect={setActivePatchId}
-                                                    />
-                                                );
-                                            })}
-                                        </div>
-                                    </SortableContext>
-                                    <DragOverlay dropAnimation={null}>
-                                        {/* Empty */}
-                                    </DragOverlay>
-                                </DndContext>
-                            </Document>
-                        </div>
-                    )}
+        <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden">
+            {/* TOOLBAR */}
+            <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 bg-[#1a1a1a] z-50">
+                <div className="flex items-center gap-4">
+                    <h1 className="font-bold tracking-tighter text-xl">PDF<span className="text-indigo-500">PRO</span></h1>
+                    {file && <span className="text-xs text-neutral-500 font-mono bg-white/5 px-2 py-1 rounded">{file.name}</span>}
                 </div>
 
-                {/* Sidebar Panel - Only visible when Active Patch exists (or always visible but empty content?) 
-                    User said "showing whenever we select any generated image", implying it might hide otherwise.
-                    Or better, let's keep it conditional or slide in.
-                    For now, if activePatch is null, PatchToolbar returns null (inside component) or we condition it here.
-                    The component itself returns null if !activePatch.
-                    However, if it returns null, flex layout collapses.
-                    Ideally we want a transition.
-                    Let's assume the user is okay with it appearing/disappearing.
-                */}
-                <PatchToolbar
-                    activePatch={activePatch}
-                    onUpdate={handlePatchUpdate}
-                    onClose={() => setActivePatchId(null)}
-                />
+                <div className="flex items-center gap-2">
+                    <div className="flex items-center bg-neutral-800 rounded-lg p-1 mr-4">
+                        <button onClick={() => setScale(s => Math.max(0.2, s - 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomOut size={18} /></button>
+                        <span className="w-16 text-center text-sm font-mono">{Math.round(scale * 100)}%</span>
+                        <button onClick={() => setScale(s => Math.min(4, s + 0.1))} className="p-2 hover:bg-neutral-700 rounded transition-colors"><ZoomIn size={18} /></button>
+                    </div>
 
-                {/* Minimap - Overlaid on PDF Canvas Area (absolute) */}
-                {file && pageOrder.length > 0 && (
-                    <Minimap
-                        containerRef={containerRef}
-                        viewState={viewState}
-                        pageOrder={pageOrder}
-                        pageDims={pageDims}
-                        onNavigate={(newPos) => setViewState(prev => ({ ...prev, ...newPos }))}
-                    />
+                    <button
+                        onClick={() => setIsSelectionMode(!isSelectionMode)}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${isSelectionMode ? 'bg-indigo-600' : 'bg-neutral-800 hover:bg-neutral-700'}`}
+                    >
+                        <Scan size={18} /> {isSelectionMode ? "Cancel Selection" : "Select Area"}
+                    </button>
+                </div>
+            </div>
+
+            {/* VIEWER AREA */}
+            <div ref={containerRef} className="flex-1 overflow-auto p-12 scrollbar-hide">
+                {!file ? (
+                    <div className="h-full flex items-center justify-center">
+                        <label className="flex flex-col items-center gap-4 p-12 border-2 border-dashed border-white/10 rounded-3xl hover:border-indigo-500/50 hover:bg-indigo-500/5 transition-all cursor-pointer">
+                            <Upload size={48} className="text-neutral-600" />
+                            <div className="text-center">
+                                <p className="font-medium">Click to upload or drag PDF</p>
+                                <p className="text-sm text-neutral-500">Supports high-res documents</p>
+                            </div>
+                            <input type="file" className="hidden" accept="application/pdf" onChange={onFileChange} />
+                        </label>
+                    </div>
+                ) : (
+                    <Document
+                        file={file}
+                        onLoadSuccess={({ numPages }) => setNumPages(numPages)}
+                        className="flex flex-row items-start gap-8"
+                    >
+                        {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
+                            <div
+                                key={pageNum}
+                                ref={el => pageRefs.current[pageNum] = el}
+                                className="relative shadow-[0_20px_50px_rgba(0,0,0,0.5)] bg-white group"
+                            >
+                                <Page
+                                    pageNumber={pageNum}
+                                    scale={scale}
+                                    width={800} // Standard base width
+                                    renderTextLayer={false}
+                                    renderAnnotationLayer={false}
+                                    loading={<div className="h-[1100px] w-[800px] bg-neutral-900 animate-pulse" />}
+                                    onLoadSuccess={(page) => {
+                                        const vp = page.getViewport({ scale });
+                                        setPageDims(prev => ({ ...prev, [pageNum]: { width: vp.width, height: vp.height } }));
+                                    }}
+                                    canvasProps={{
+                                        style: { width: '100%', height: '100%', imageRendering: 'auto' }
+                                    }}
+                                />
+
+                                {/* PATCH RENDERING */}
+                                {patches.filter(p => p.page === pageNum).map(patch => (
+                                    <MoveableElement
+                                        key={patch.id}
+                                        patch={patch}
+                                        isActive={activePatchId === patch.id}
+                                        onSelect={() => setActivePatchId(patch.id)}
+                                        onUpdate={(updates) => setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...updates } : p))}
+                                        onDelete={() => setPatches(ps => ps.filter(p => p.id !== patch.id))}
+                                    />
+                                ))}
+
+                                {/* SELECTION OVERLAY */}
+                                {isSelectionMode && (
+                                    <SelectionLayer onComplete={(rect) => handleSelection(pageNum, rect)} />
+                                )}
+                            </div>
+                        ))}
+                    </Document>
                 )}
             </div>
 
-
+            {/* PROMPT POPUP */}
+            {pendingSelection && (
+                <PromptPopup
+                    onSubmit={handleGenerateImage}
+                    onCancel={handleCancelPrompt}
+                    isGenerating={isGenerating}
+                />
+            )}
         </div>
     );
 }
 
+// --- Helper Components ---
+
+function MoveableElement({ patch, isActive, onSelect, onUpdate, onDelete }) {
+    const ref = useRef(null);
+
+    return (
+        <>
+            <div
+                ref={ref}
+                onClick={onSelect}
+                className={`absolute z-20 cursor-move bg-white ${isActive ? 'ring-2 ring-indigo-500' : ''}`}
+                style={{
+                    left: patch.x,
+                    top: patch.y,
+                    width: patch.width,
+                    height: patch.height,
+                    transform: `rotate(${patch.rotation}deg)`
+                }}
+            >
+                <img src={patch.image} className="w-full h-full object-cover select-none" draggable={false} alt="Patch" />
+                {isActive && (
+                    <button onClick={onDelete} className="absolute -top-3 -right-3 p-1.5 bg-red-500 rounded-full hover:bg-red-600 transition-colors">
+                        <Trash2 size={12} />
+                    </button>
+                )}
+            </div>
+            {isActive && (
+                <Moveable
+                    target={ref}
+                    draggable={true}
+                    rotatable={true}
+                    onDrag={({ left, top }) => onUpdate({ x: left, y: top })}
+                    onRotate={({ rotate }) => onUpdate({ rotation: rotate })}
+                />
+            )}
+        </>
+    );
+}
+
+function SelectionLayer({ onComplete }) {
+    const [start, setStart] = useState(null);
+    const [current, setCurrent] = useState(null);
+
+    const handleMouseDown = (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setStart({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
+
+    const handleMouseMove = (e) => {
+        if (!start) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        setCurrent({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
+
+    const handleMouseUp = () => {
+        if (start && current) {
+            const rect = {
+                x: Math.min(start.x, current.x),
+                y: Math.min(start.y, current.y),
+                width: Math.abs(current.x - start.x),
+                height: Math.abs(current.y - start.y)
+            };
+            if (rect.width > 5) onComplete(rect);
+        }
+        setStart(null);
+        setCurrent(null);
+    };
+
+    return (
+        <div
+            className="absolute inset-0 z-40 cursor-crosshair bg-transparent"
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+        >
+            {start && current && (
+                <div
+                    className="absolute border-2 border-indigo-500 bg-indigo-500/20"
+                    style={{
+                        left: Math.min(start.x, current.x),
+                        top: Math.min(start.y, current.y),
+                        width: Math.abs(current.x - start.x),
+                        height: Math.abs(current.y - start.y)
+                    }}
+                />
+            )}
+        </div>
+    );
+}
+
+// PromptPopup Component
+function PromptPopup({ onSubmit, onCancel, isGenerating }) {
+    const [prompt, setPrompt] = useState('');
+    const inputRef = useRef(null);
+
+    useEffect(() => {
+        if (inputRef.current) {
+            inputRef.current.focus();
+        }
+    }, []);
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        if (prompt.trim() && !isGenerating) {
+            onSubmit(prompt);
+        }
+    };
+
+    return (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center">
+            <div className="bg-neutral-800 border border-neutral-700 rounded-lg shadow-2xl w-[400px] p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-white">Generate AI Image</span>
+                    <button
+                        onClick={onCancel}
+                        disabled={isGenerating}
+                        className="text-neutral-500 hover:text-neutral-300 transition-colors disabled:opacity-50"
+                    >
+                        <X size={18} />
+                    </button>
+                </div>
+
+                <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+                    <input
+                        ref={inputRef}
+                        type="text"
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        placeholder="Describe what to generate..."
+                        disabled={isGenerating}
+                        className="bg-neutral-900 border border-neutral-700 rounded px-3 py-2 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape' && !isGenerating) onCancel();
+                        }}
+                    />
+                    <button
+                        type="submit"
+                        className="bg-indigo-600 hover:bg-indigo-500 text-white rounded px-4 py-2 flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        disabled={!prompt.trim() || isGenerating}
+                    >
+                        {isGenerating ? (
+                            <>
+                                <Loader2 size={16} className="animate-spin" />
+                                Generating...
+                            </>
+                        ) : (
+                            <>
+                                <Send size={16} />
+                                Generate
+                            </>
+                        )}
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
+}

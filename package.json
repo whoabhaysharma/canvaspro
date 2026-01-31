@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:ui": "next dev",
+    "dev:functions": "firebase emulators:start --project vakeel-5432c",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

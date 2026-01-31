@@ -39,7 +39,9 @@ exports.generateImage = onCall({ cors: true, timeoutSeconds: 60 }, async (reques
             {
                 role: "user",
                 parts: [
-                    { text: `Strictly preserve the font style, orientation, color fading, background texture, and any distortion/blur effects from the provided image. Generate a new image where the content is changed according to this prompt: "${prompt}". The output must look exactly like it belongs in the original image's context.` },
+                    {
+                        text: `Edit this image. ${prompt}
+Maintain the exact original style, dimensions, and details for all unchanged areas. The output must be seamless and pixel-perfect.` },
                     {
                         inlineData: {
                             mimeType: mimeType,
