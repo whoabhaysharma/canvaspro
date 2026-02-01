@@ -15,6 +15,7 @@ import { SortableContext, horizontalListSortingStrategy, verticalListSortingStra
 import { CSS } from '@dnd-kit/utilities';
 import CreditsDisplay, { dispatchCreditsUpdated } from './CreditsDisplay';
 import AdminPanel from './AdminPanel';
+import TransactionHistoryModal from './TransactionHistoryModal';
 import { usePayment } from '@/hooks/usePayment';
 import { useAuth } from '@/hooks/useAuth';
 import { isAdmin, ensureUserDocument } from '@/lib/payment';
@@ -370,43 +371,7 @@ export default function CanvasPdfEditor() {
     // Payment and Credits
     const [showAdminPanel, setShowAdminPanel] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
-    const [historyTransactions, setHistoryTransactions] = useState([]);
-    const [loadingHistory, setLoadingHistory] = useState(false);
     const { user, logout } = useAuth();
-
-    const loadHistory = async () => {
-        if (!user?.uid) return;
-        setLoadingHistory(true);
-        try {
-            const q = query(
-                collection(db, 'transactions'),
-                where('userId', '==', user.uid)
-                // orderBy removed to avoid index requirement
-            );
-            const snapshot = await getDocs(q);
-            const txs = snapshot.docs.map(doc => {
-                const data = doc.data();
-                return {
-                    id: doc.id,
-                    ...data,
-                    amount: data.amount !== undefined ? data.amount : data.credits
-                };
-            });
-
-            // Sort in memory (Newest first)
-            txs.sort((a, b) => {
-                const timeA = a.createdAt?.seconds || 0;
-                const timeB = b.createdAt?.seconds || 0;
-                return timeB - timeA;
-            });
-
-            setHistoryTransactions(txs);
-        } catch (error) {
-            console.error("Error loading history:", error);
-        } finally {
-            setLoadingHistory(false);
-        }
-    };
     const { credits, loadCredits, useCredits, hasCredits } = usePayment();
 
     // Check if current user is admin
@@ -815,7 +780,9 @@ export default function CanvasPdfEditor() {
 
             // Handle specific Firebase error codes
             if (e.code === 'resource-exhausted') {
-                errorMessage = "Server busy (Quota Exceeded). Please try again later.";
+                if (!e.message.includes('Insufficient credits')) {
+                    errorMessage = "Server busy (Quota Exceeded). Please try again later.";
+                }
             } else if (e.code === 'internal') {
                 errorMessage = "Internal server error. " + (e.details?.message || e.message);
             }
@@ -868,8 +835,10 @@ export default function CanvasPdfEditor() {
                 const canvasHeight = pageCanvas.height;
 
                 // Calculate scaling factors
-                const scaleX = pdfWidth / canvasWidth;
-                const scaleY = pdfHeight / canvasHeight;
+                // We need to account for pdfScale because the canvas is rendered at high resolution
+                // but displayed scaled down. patch coordinates are in "display" units.
+                const scaleX = (pdfWidth / canvasWidth) * pdfScale;
+                const scaleY = (pdfHeight / canvasHeight) * pdfScale;
 
                 // Find patches for the original page number
                 const pagePatches = patches.filter(p => p.page === originalPageNum);
@@ -1090,6 +1059,17 @@ export default function CanvasPdfEditor() {
                                 }}
                                 showAdminButton={userIsAdmin}
                             />
+
+                            {/* History Button (User) */}
+                            {user && !userIsAdmin && (
+                                <button
+                                    onClick={() => setShowHistory(true)}
+                                    className="p-2 bg-white/5 hover:bg-white/10 rounded-lg border border-white/10 transition-colors text-neutral-400 hover:text-white"
+                                    title="View Transaction History"
+                                >
+                                    <HistoryIcon size={18} />
+                                </button>
+                            )}
 
                             {/* User Info */}
                             <div className="flex items-center gap-2 px-3 py-2 bg-white/5 rounded-lg border border-white/10">
@@ -1356,60 +1336,12 @@ export default function CanvasPdfEditor() {
             )}
 
             {/* Transaction History Modal */}
-            {showHistory && (
-                <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-                    <div className="bg-neutral-900 border border-white/10 rounded-2xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl">
-                        <div className="p-6 border-b border-white/10 flex items-center justify-between">
-                            <h3 className="text-xl font-bold text-white">Transaction History</h3>
-                            <button onClick={() => setShowHistory(false)} className="p-2 hover:bg-white/10 rounded-lg">
-                                <X className="w-6 h-6 text-white" />
-                            </button>
-                        </div>
-
-                        <div className="flex-1 overflow-y-auto p-6">
-                            {loadingHistory ? (
-                                <div className="text-center py-12">
-                                    <div className="w-8 h-8 border-2 border-white/20 border-t-indigo-500 rounded-full animate-spin mx-auto mb-4"></div>
-                                    <p className="text-neutral-400">Loading history...</p>
-                                </div>
-                            ) : historyTransactions.length > 0 ? (
-                                <div className="space-y-3">
-                                    {historyTransactions.map((tx) => (
-                                        <div key={tx.id} className={`p-4 rounded-xl border ${tx.reverted ? 'bg-red-500/5 border-red-500/20' : 'bg-white/5 border-white/5'} flex items-center justify-between`}>
-                                            <div>
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <span className={`text-sm font-bold uppercase tracking-wider px-2 py-0.5 rounded ${tx.type === 'usage' ? 'bg-blue-500/20 text-blue-400' :
-                                                        tx.type === 'refund' ? 'bg-green-500/20 text-green-400' :
-                                                            tx.type === 'reversal' ? 'bg-orange-500/20 text-orange-400' :
-                                                                'bg-neutral-500/20 text-neutral-400'
-                                                        }`}>
-                                                        {tx.type}
-                                                    </span>
-                                                    {tx.reverted && <span className="text-xs bg-red-500 text-white px-2 py-0.5 rounded">REVERTED</span>}
-                                                </div>
-                                                <p className="text-neutral-300 text-sm mb-1">{tx.description}</p>
-                                                <p className="text-xs text-neutral-500">
-                                                    {tx.createdAt?.seconds ? new Date(tx.createdAt.seconds * 1000).toLocaleString() : 'N/A'}
-                                                </p>
-                                            </div>
-                                            <div className="text-right">
-                                                <span className={`text-lg font-bold ${tx.type === 'usage' ? 'text-white' : 'text-green-400'
-                                                    }`}>
-                                                    {tx.type === 'usage' || tx.amount < 0 ? '-' : '+'}{Math.abs(tx.amount)}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="text-center py-12 text-neutral-500">
-                                    No transaction history found.
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
+            {/* Transaction History Modal */}
+            <TransactionHistoryModal
+                isOpen={showHistory}
+                onClose={() => setShowHistory(false)}
+                userEmail={user?.email}
+            />
         </div>
     );
 }

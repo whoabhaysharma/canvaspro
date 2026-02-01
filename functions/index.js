@@ -284,12 +284,11 @@ exports.addCreditsToUser = onCall({ cors: true }, async (request) => {
     }
 });
 
-// Get all users (admin only)
+// Get all users (admin only) - Paginated
 exports.getAllUsers = onCall({ cors: true }, async (request) => {
-    console.log("Get All Users Function Triggered");
+    // console.log("Get All Users Function Triggered");
 
     if (!request.auth) {
-        console.error("Unauthenticated request");
         throw new HttpsError('unauthenticated', 'The function must be called while authenticated.');
     }
 
@@ -302,17 +301,35 @@ exports.getAllUsers = onCall({ cors: true }, async (request) => {
         const isSuperAdmin = process.env.ADMIN_EMAIL && request.auth.token.email === process.env.ADMIN_EMAIL;
 
         if (!isRoleAdmin && !isSuperAdmin) {
-            console.warn(`Unauthorized access attempt by ${request.auth.token.email} (${request.auth.uid})`);
             throw new HttpsError('permission-denied', 'Only admin users can perform this action.');
         }
     } catch (error) {
-        console.error("Auth check error:", error);
         if (error.code === 'permission-denied') throw error;
         throw new HttpsError('internal', 'Failed to verify admin permissions');
     }
 
+    const { pageSize = 10, nextPageToken } = request.data;
+    const limit = Math.min(parseInt(pageSize) || 10, 100); // Cap at 100
+
     try {
-        const usersSnapshot = await db.collection('users').orderBy('createdAt', 'desc').get();
+        let query = db.collection('users')
+            .orderBy('createdAt', 'desc')
+            .orderBy(admin.firestore.FieldPath.documentId()) // Tie-breaker
+            .limit(limit);
+
+        if (nextPageToken) {
+            try {
+                const { createdAt, id } = JSON.parse(Buffer.from(nextPageToken, 'base64').toString());
+                // Reconstruct Timestamp
+                const timestamp = new admin.firestore.Timestamp(createdAt._seconds, createdAt._nanoseconds);
+                query = query.startAfter(timestamp, id);
+            } catch (e) {
+                console.warn("Invalid page token:", e);
+                // Fallback to start without token or throw? Let's treat as first page.
+            }
+        }
+
+        const usersSnapshot = await query.get();
         const users = [];
 
         usersSnapshot.forEach((doc) => {
@@ -321,15 +338,26 @@ exports.getAllUsers = onCall({ cors: true }, async (request) => {
                 id: doc.id,
                 email: userData.email,
                 credits: userData.credits || 0,
-                createdAt: userData.createdAt,
-                updatedAt: userData.updatedAt
+                role: userData.role,
+                createdAt: userData.createdAt?.toDate()?.toISOString(), // Send string to client
+                updatedAt: userData.updatedAt?.toDate()?.toISOString()
             });
         });
+
+        let nextToken = null;
+        if (usersSnapshot.docs.length === limit) {
+            const lastDoc = usersSnapshot.docs[usersSnapshot.docs.length - 1];
+            const lastData = lastDoc.data();
+            nextToken = Buffer.from(JSON.stringify({
+                id: lastDoc.id,
+                createdAt: lastData.createdAt // Use raw timestamp object/structure
+            })).toString('base64');
+        }
 
         return {
             success: true,
             users: users,
-            total: users.length
+            nextPageToken: nextToken
         };
 
     } catch (error) {
@@ -340,7 +368,7 @@ exports.getAllUsers = onCall({ cors: true }, async (request) => {
 
 
 
-// Admin function to get transactions for a specific user
+// Admin function to get transactions for a specific user - Paginated
 exports.getUserTransactions = onCall({ cors: true }, async (request) => {
     if (!request.auth) {
         throw new HttpsError('unauthenticated', 'The function must be called while authenticated.');
@@ -360,42 +388,66 @@ exports.getUserTransactions = onCall({ cors: true }, async (request) => {
         throw new HttpsError('internal', 'Failed to verify admin permissions');
     }
 
-    const { targetUserId } = request.data;
+    const { targetUserId, pageSize = 10, nextPageToken } = request.data;
     if (!targetUserId) {
         throw new HttpsError('invalid-argument', 'Target User ID is required');
     }
 
+    const limit = Math.min(parseInt(pageSize) || 10, 100);
+
     try {
-        // Remove orderBy to avoid index requirement
-        const snapshot = await db.collection('transactions')
+        // Requires Composite Index: userId ASC, createdAt DESC
+        let query = db.collection('transactions')
             .where('userId', '==', targetUserId)
-            .get();
+            .orderBy('createdAt', 'desc')
+            .limit(limit);
+
+        if (nextPageToken) {
+            try {
+                const { createdAt, id } = JSON.parse(Buffer.from(nextPageToken, 'base64').toString());
+                const timestamp = new admin.firestore.Timestamp(createdAt._seconds, createdAt._nanoseconds);
+                query = query.startAfter(timestamp); // Using ID secondary sort might be tricky with `where`, assuming createdAt is unique enough or fine for now.
+                // Or better: .orderBy('createdAt', 'desc').orderBy(admin.firestore.FieldPath.documentId())
+                // But that requires another index. Let's stick to createdAt.
+            } catch (e) {
+                console.warn("Invalid page token:", e);
+            }
+        }
+
+        const snapshot = await query.get();
 
         const transactions = snapshot.docs.map(doc => {
             const data = doc.data();
             return {
                 id: doc.id,
                 ...data,
-                // Handle legacy transactions where 'credits' was used instead of 'amount'
                 amount: data.amount !== undefined ? data.amount : data.credits,
                 createdAt: data.createdAt?.toDate()?.toISOString()
             };
         });
 
-        // Sort manually (Newest first)
-        transactions.sort((a, b) => {
-            const dateA = new Date(a.createdAt);
-            const dateB = new Date(b.createdAt);
-            return dateB - dateA;
-        });
+        let nextToken = null;
+        if (snapshot.docs.length === limit) {
+            const lastDoc = snapshot.docs[snapshot.docs.length - 1];
+            const lastData = lastDoc.data();
+            nextToken = Buffer.from(JSON.stringify({
+                id: lastDoc.id,
+                createdAt: lastData.createdAt
+            })).toString('base64');
+        }
 
-        return transactions;
+        return {
+            transactions,
+            nextPageToken: nextToken
+        };
 
     } catch (error) {
         console.error("Error fetching transactions:", error);
-        throw new HttpsError('internal', 'Failed to fetch transactions');
+        throw new HttpsError('internal', 'Failed to fetch transactions: ' + error.message);
     }
 });
+
+
 
 // Admin function to revert a transaction
 exports.revertTransaction = onCall({ cors: true }, async (request) => {

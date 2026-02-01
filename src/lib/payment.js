@@ -10,8 +10,11 @@ import {
     where,
     getDocs,
     orderBy,
+    startAfter,
+    limit,
     serverTimestamp
 } from 'firebase/firestore';
+import { getAuth } from 'firebase/auth';
 import { httpsCallable } from "firebase/functions";
 import { functions } from './firebase';
 
@@ -42,25 +45,90 @@ export async function addCreditsToUserByEmail(userEmail, credits, reason = 'Admi
     }
 }
 
-// Get all users (admin only)
-export const getAllUsers = async () => {
+// Get all users (admin only) - Paginated
+export const getAllUsers = async (pageSize = 10, nextPageToken = null) => {
     try {
         const getAllUsersFunction = httpsCallable(functions, 'getAllUsers');
-        const result = await getAllUsersFunction();
-        return result.data.users;
+        const result = await getAllUsersFunction({ pageSize, nextPageToken });
+        // Result.data contains { users, nextPageToken, success }
+        return result.data;
     } catch (error) {
         console.error("Error fetching users:", error);
         throw error;
     }
 };
 
-export const getUserTransactions = async (targetUserId) => {
+export const getUserTransactions = async (targetUserId, pageSize = 10, nextPageToken = null) => {
     try {
         const getUserTransactionsFunction = httpsCallable(functions, 'getUserTransactions');
-        const result = await getUserTransactionsFunction({ targetUserId });
+        const result = await getUserTransactionsFunction({ targetUserId, pageSize, nextPageToken });
+        // Result.data contains { transactions, nextPageToken }
         return result.data;
     } catch (error) {
         console.error("Error fetching transactions:", error);
+        throw error;
+    }
+};
+
+// Get my own transactions - Paginated (Direct Firestore, In-Memory Sort)
+export const getMyTransactions = async (pageSize = 10, startAfterDoc = null) => {
+    try {
+        const auth = getAuth();
+        const user = auth.currentUser;
+
+        if (!user) {
+            throw new Error("User must be authenticated to fetch transactions.");
+        }
+
+        // Fetch ALL transactions for this user (avoids composite index requirement)
+        const q = query(
+            collection(db, 'transactions'),
+            where('userId', '==', user.uid)
+        );
+
+        const snapshot = await getDocs(q);
+
+        // Convert to array and handle data
+        const allTransactions = snapshot.docs.map(doc => {
+            const data = doc.data();
+            return {
+                id: doc.id,
+                ...data,
+                amount: data.amount !== undefined ? data.amount : data.credits,
+                createdAt: data.createdAt?.toDate()?.toISOString(),
+                _rawCreatedAt: data.createdAt, // Keep for sorting
+                _doc: doc
+            };
+        });
+
+        // Sort descending (newest first)
+        allTransactions.sort((a, b) => {
+            const timeA = a._rawCreatedAt?.seconds || 0;
+            const timeB = b._rawCreatedAt?.seconds || 0;
+            return timeB - timeA;
+        });
+
+        // Manual Pagination logic
+        let startIndex = 0;
+        if (startAfterDoc) {
+            const lastDocId = startAfterDoc.id;
+            const lastIndex = allTransactions.findIndex(t => t.id === lastDocId);
+            if (lastIndex !== -1) {
+                startIndex = lastIndex + 1;
+            }
+        }
+
+        const paginatedTransactions = allTransactions.slice(startIndex, startIndex + pageSize);
+        const lastItem = paginatedTransactions[paginatedTransactions.length - 1];
+
+        return {
+            transactions: paginatedTransactions,
+            // Pass the original doc object of the last item as the token
+            nextPageToken: (lastItem && startIndex + pageSize < allTransactions.length) ? lastItem._doc : null
+        };
+
+    } catch (error) {
+        console.error("Error fetching my transactions:", error);
         throw error;
     }
 };
@@ -197,4 +265,3 @@ export async function createTransactionRecord(userId, transactionData) {
         throw error;
     }
 }
-
