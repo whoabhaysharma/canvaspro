@@ -5,15 +5,84 @@ import { Document, Page, pdfjs } from "react-pdf";
 import { Stage, Layer, Image as KonvaImage, Transformer, Rect } from 'react-konva';
 import Konva from 'konva';
 import useImage from 'use-image';
-import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download } from "lucide-react";
+import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download, Maximize2, ChevronLeft, ChevronRight, Move } from "lucide-react";
 import { httpsCallable } from "firebase/functions";
 import { functions } from "@/lib/firebase";
 import { PDFDocument } from 'pdf-lib';
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
-import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
+import { SortableContext, horizontalListSortingStrategy, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+
+// Compact Thumbnail Component for sidebar
+function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ 
+        id: pageNum,
+        disabled: false // Enable sorting but handle clicks separately
+    });
+
+    const style = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.5 : 1,
+    };
+
+    const handleClick = (e) => {
+        // Only trigger onClick if we're not in the middle of a drag
+        if (!isDragging) {
+            e.stopPropagation();
+            onClick();
+        }
+    };
+
+    return (
+        <div
+            ref={setNodeRef}
+            style={style}
+            className={`relative rounded border transition-all group $${
+                isActive ? 'border-indigo-500 bg-indigo-500/10' : 'border-white/10 hover:border-white/20 hover:bg-white/5'
+            }`}
+        >
+            {/* Drag handle area - left side with grip dots */}
+            <div 
+                {...attributes}
+                {...listeners}
+                className="absolute left-1 top-1/2 -translate-y-1/2 w-3 h-8 bg-white/5 hover:bg-white/10 rounded cursor-grab active:cursor-grabbing z-10 flex items-center justify-center"
+                title="Drag to reorder"
+            >
+                <div className="flex flex-col gap-0.5">
+                    <div className="w-1 h-1 bg-neutral-400 rounded-full"></div>
+                    <div className="w-1 h-1 bg-neutral-400 rounded-full"></div>
+                    <div className="w-1 h-1 bg-neutral-400 rounded-full"></div>
+                </div>
+            </div>
+            
+            {/* Click area - main content */}
+            <div 
+                onClick={handleClick}
+                className="aspect-[3/4] p-2 cursor-pointer pl-6"
+            >
+                <canvas
+                    ref={(el) => {
+                        if (el && canvas) {
+                            const ctx = el.getContext('2d');
+                            const targetWidth = 150;
+                            const scale = targetWidth / canvas.width;
+                            el.width = targetWidth;
+                            el.height = canvas.height * scale;
+                            ctx.drawImage(canvas, 0, 0, el.width, el.height);
+                        }
+                    }}
+                    className="w-full h-full rounded shadow-sm pointer-events-none"
+                />
+            </div>
+            <div className="absolute bottom-1 right-1 bg-black/70 text-white text-xs px-1.5 py-0.5 rounded pointer-events-none">
+                {pageNum}
+            </div>
+        </div>
+    );
+}
 
 // Sortable Thumbnail Component
 function SortableThumbnail({ pageNum, canvas, isActive, onClick }) {
@@ -184,6 +253,43 @@ export default function CanvasPdfEditor() {
                     border: none;
                     background: transparent;
                 }
+                
+                /* Dark scrollbars for canvas */
+                .pdf-canvas-container::-webkit-scrollbar {
+                    width: 8px;
+                    height: 8px;
+                }
+                .pdf-canvas-container::-webkit-scrollbar-track {
+                    background: rgba(0, 0, 0, 0.2);
+                    border-radius: 4px;
+                }
+                .pdf-canvas-container::-webkit-scrollbar-thumb {
+                    background-color: rgba(255, 255, 255, 0.15);
+                    border-radius: 4px;
+                    border: 1px solid rgba(255, 255, 255, 0.1);
+                }
+                .pdf-canvas-container::-webkit-scrollbar-thumb:hover {
+                    background-color: rgba(255, 255, 255, 0.25);
+                }
+                .pdf-canvas-container::-webkit-scrollbar-corner {
+                    background: rgba(0, 0, 0, 0.2);
+                }
+                
+                /* Dark scrollbars for sidebar */
+                .sidebar-scroll::-webkit-scrollbar {
+                    width: 6px;
+                }
+                .sidebar-scroll::-webkit-scrollbar-track {
+                    background: rgba(0, 0, 0, 0.1);
+                    border-radius: 3px;
+                }
+                .sidebar-scroll::-webkit-scrollbar-thumb {
+                    background-color: rgba(255, 255, 255, 0.1);
+                    border-radius: 3px;
+                }
+                .sidebar-scroll::-webkit-scrollbar-thumb:hover {
+                    background-color: rgba(255, 255, 255, 0.2);
+                }
             `;
             document.head.appendChild(style);
             return () => document.head.removeChild(style);
@@ -201,7 +307,8 @@ export default function CanvasPdfEditor() {
 
     const [patches, setPatches] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
-    const [tool, setTool] = useState('select'); // 'select', 'hand', 'area-select'
+    const [tool, setTool] = useState('hand'); // 'select', 'hand', 'area-select', 'zoom'
+    const [showThumbnails, setShowThumbnails] = useState(true);
 
     // Current page being displayed
     const [currentPage, setCurrentPage] = useState(1);
@@ -209,6 +316,16 @@ export default function CanvasPdfEditor() {
     // Selection Rect State
     const [selectionRect, setSelectionRect] = useState(null); // { x, y, width, height }
     const isSelecting = useRef(false);
+    
+    // Panning state
+    const [isPanning, setIsPanning] = useState(false);
+    const [isSpacePressed, setIsSpacePressed] = useState(false);
+    const panStart = useRef({ x: 0, y: 0 });
+    
+    // Zoom drag state
+    const [isZoomDragging, setIsZoomDragging] = useState(false);
+    const zoomDragStart = useRef({ x: 0, y: 0, scale: 1 });
+    const zoomDragPointer = useRef({ x: 0, y: 0 });
 
     // AI Generation
     const [pendingSelection, setPendingSelection] = useState(null);
@@ -230,14 +347,41 @@ export default function CanvasPdfEditor() {
     // Resize handling
     useEffect(() => {
         const checkSize = () => {
+            const sidebarWidth = numPages > 0 ? (showThumbnails ? 200 : 40) : 0;
             setStageSize({
-                width: window.innerWidth,
-                height: window.innerHeight - 64 - 128 // Toolbar height (64) + Thumbnail strip (128)
+                width: window.innerWidth - sidebarWidth,
+                height: window.innerHeight - 64 // Toolbar height (64)
             });
         };
         checkSize();
         window.addEventListener('resize', checkSize);
         return () => window.removeEventListener('resize', checkSize);
+    }, [showThumbnails, numPages]);
+    
+    // Add keyboard listeners for space key panning
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.code === 'Space' && !e.repeat) {
+                e.preventDefault();
+                setIsSpacePressed(true);
+            }
+        };
+        
+        const handleKeyUp = (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                setIsSpacePressed(false);
+                setIsPanning(false);
+            }
+        };
+        
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('keyup', handleKeyUp);
+        };
     }, []);
 
     // Transformer Logic
@@ -262,16 +406,30 @@ export default function CanvasPdfEditor() {
     }, [selectedId, patches]);
 
     const handleWheel = (e) => {
-        e.evt.preventDefault();
-        const scaleBy = 1.02; // Smaller increment for smoother zoom
         const stage = stageRef.current;
-        const oldScale = stage.scaleX();
-        const pointer = stage.getPointerPosition();
-
-        if (e.evt.ctrlKey || e.evt.metaKey) {
-            // ZOOM with limits
-            let newScale = e.evt.deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
-            newScale = Math.max(0.1, Math.min(5, newScale)); // Limit zoom between 10% and 500%
+        if (!stage) return;
+        
+        if (e.evt.ctrlKey || e.evt.metaKey || tool === 'zoom') {
+            // ZOOM - velocity-based for natural feeling like Figma
+            e.evt.preventDefault();
+            
+            const oldScale = stage.scaleX();
+            const pointer = stage.getPointerPosition();
+            
+            // Use deltaY to determine zoom speed - faster scroll = faster zoom
+            const delta = e.evt.deltaY;
+            const speed = Math.abs(delta);
+            
+            // Dynamic scale factor based on scroll speed
+            // Slow scroll: smaller steps, Fast scroll: bigger steps
+            const baseScale = 1.002;
+            const speedMultiplier = Math.min(speed / 3, 50); // Cap at 50 for safety
+            const scaleBy = Math.pow(baseScale, speedMultiplier);
+            
+            let newScale = delta < 0 ? oldScale * scaleBy : oldScale / scaleBy;
+            
+            // Smooth limits with easing near boundaries
+            newScale = Math.max(0.05, Math.min(10, newScale)); // Wider range: 5% to 1000%
 
             const mousePointTo = {
                 x: (pointer.x - stage.x()) / oldScale,
@@ -283,48 +441,165 @@ export default function CanvasPdfEditor() {
                 y: pointer.y - mousePointTo.y * newScale,
             };
 
-            setStage({ scale: newScale, x: newPos.x, y: newPos.y });
+            // Use direct stage manipulation for smoother performance
+            stage.scale({ x: newScale, y: newScale });
+            stage.position(newPos);
+            stage.batchDraw();
+            
+            // Update React state with slight delay to avoid blocking
+            requestAnimationFrame(() => {
+                setStage({ scale: newScale, x: newPos.x, y: newPos.y });
+            });
+        } else if (e.evt.shiftKey || tool === 'hand' || isSpacePressed) {
+            // PAN - with shift key, hand tool, or space key pressed
+            e.evt.preventDefault();
+            
+            const panSpeed = 1.5;
+            const newX = stage.x() - e.evt.deltaX;
+            const newY = stage.y() - e.evt.deltaY;
+            
+            stage.position({ x: newX, y: newY });
+            stage.batchDraw();
+            
+            requestAnimationFrame(() => {
+                setStage(prev => ({
+                    ...prev,
+                    x: newX,
+                    y: newY
+                }));
+            });
         } else {
-            // PAN - smoother scrolling
-            const panSpeed = 1.0;
-            setStage(prev => ({
-                ...prev,
-                x: prev.x - e.evt.deltaX * panSpeed,
-                y: prev.y - e.evt.deltaY * panSpeed
-            }));
+            // Default to panning when no modifier keys
+            e.evt.preventDefault();
+            
+            const panSpeed = 1.5;
+            const newX = stage.x() - e.evt.deltaX;
+            const newY = stage.y() - e.evt.deltaY;
+            
+            stage.position({ x: newX, y: newY });
+            stage.batchDraw();
+            
+            requestAnimationFrame(() => {
+                setStage(prev => ({
+                    ...prev,
+                    x: newX,
+                    y: newY
+                }));
+            });
         }
     };
 
     // Selection Tool Logic
     const handleMouseDown = (e) => {
-        if (tool === 'area-select') {
+        const stage = stageRef.current;
+        if (!stage) return;
+        
+        const pos = stage.getPointerPosition();
+        
+        if (e.evt.button === 1 || isSpacePressed || tool === 'hand') {
+            // Middle mouse button, space key, or hand tool - start panning
+            e.evt.preventDefault();
+            setIsPanning(true);
+            panStart.current = { x: pos.x - stage.x(), y: pos.y - stage.y() };
+        } else if (tool === 'zoom') {
+            // Zoom mode - click and drag to zoom
+            e.evt.preventDefault();
+            setIsZoomDragging(true);
+            
+            // Store initial state for zoom calculation
+            zoomDragStart.current = { 
+                x: pos.x, 
+                y: pos.y, 
+                scale: stage.scaleX() 
+            };
+            
+            // Store the exact click point for zoom centering
+            zoomDragPointer.current = { x: pos.x, y: pos.y };
+        } else if (tool === 'area-select') {
             isSelecting.current = true;
-            const pos = stageRef.current.getRelativePointerPosition();
-            setSelectionRect({ x: pos.x, y: pos.y, width: 0, height: 0, startX: pos.x, startY: pos.y });
+            const relPos = stage.getRelativePointerPosition();
+            setSelectionRect({ x: relPos.x, y: relPos.y, width: 0, height: 0, startX: relPos.x, startY: relPos.y });
         } else if (tool === 'select') {
             // Deselect if clicked on empty stage
-            const clickedOnEmpty = e.target === stageRef.current;
+            const clickedOnEmpty = e.target === stage;
             if (clickedOnEmpty) setSelectedId(null);
         }
     };
 
     const handleMouseMove = (e) => {
-        if (tool === 'area-select' && isSelecting.current) {
-            const pos = stageRef.current.getRelativePointerPosition();
+        const stage = stageRef.current;
+        if (!stage) return;
+        
+        const pos = stage.getPointerPosition();
+        
+        if (isPanning) {
+            // Pan the canvas
+            stage.position({
+                x: pos.x - panStart.current.x,
+                y: pos.y - panStart.current.y
+            });
+            stage.batchDraw();
+            
+            // Update state
+            requestAnimationFrame(() => {
+                setStage(prev => ({
+                    ...prev,
+                    x: pos.x - panStart.current.x,
+                    y: pos.y - panStart.current.y
+                }));
+            });
+        } else if (isZoomDragging && tool === 'zoom') {
+            // Zoom drag - vertical movement controls zoom level
+            const deltaY = zoomDragStart.current.y - pos.y;
+            const sensitivity = 0.005; // Increased sensitivity
+            
+            // Calculate zoom factor based on drag distance
+            const zoomMultiplier = Math.pow(1.01, deltaY);
+            let newScale = zoomDragStart.current.scale * zoomMultiplier;
+            newScale = Math.max(0.1, Math.min(newScale, 10));
+            
+            // Get the initial click point for zoom center
+            const zoomCenter = zoomDragPointer.current;
+            
+            // Calculate the mouse point relative to the stage at the original scale
+            const mousePointTo = {
+                x: (zoomCenter.x - stage.x()) / stage.scaleX(),
+                y: (zoomCenter.y - stage.y()) / stage.scaleY(),
+            };
+            
+            // Calculate new position to keep the zoom center fixed
+            const newPos = {
+                x: zoomCenter.x - mousePointTo.x * newScale,
+                y: zoomCenter.y - mousePointTo.y * newScale,
+            };
+            
+            // Apply the transformation
+            stage.scale({ x: newScale, y: newScale });
+            stage.position(newPos);
+            stage.batchDraw();
+            
+            // Update React state
+            setStage({ scale: newScale, x: newPos.x, y: newPos.y });
+        } else if (tool === 'area-select' && isSelecting.current) {
+            const relPos = stage.getRelativePointerPosition();
             const sx = selectionRect.startX;
             const sy = selectionRect.startY;
             setSelectionRect({
                 startX: sx, startY: sy,
-                x: Math.min(sx, pos.x),
-                y: Math.min(sy, pos.y),
-                width: Math.abs(pos.x - sx),
-                height: Math.abs(pos.y - sy)
+                x: Math.min(sx, relPos.x),
+                y: Math.min(sy, relPos.y),
+                width: Math.abs(relPos.x - sx),
+                height: Math.abs(relPos.y - sy)
             });
         }
     };
 
-    const handleMouseUp = () => {
-        if (tool === 'area-select' && isSelecting.current) {
+    const handleMouseUp = (e) => {
+        if (isPanning) {
+            setIsPanning(false);
+        } else if (isZoomDragging) {
+            setIsZoomDragging(false);
+        } else if (tool === 'area-select' && isSelecting.current) {
             isSelecting.current = false;
             if (selectionRect && selectionRect.width > 5 && selectionRect.height > 5) {
                 captureSelection(selectionRect);
@@ -514,6 +789,66 @@ export default function CanvasPdfEditor() {
         }
     };
 
+    // Center view function
+    const centerView = useCallback(() => {
+        if (!pageCanvases[currentPage] || !stageRef.current) return;
+        
+        const canvas = pageCanvases[currentPage];
+        const containerWidth = stageSize.width;
+        const containerHeight = stageSize.height;
+        
+        // Calculate scale to fit the page in viewport with some padding
+        const scaleX = (containerWidth * 0.9) / canvas.width;
+        const scaleY = (containerHeight * 0.9) / canvas.height;
+        const fitScale = Math.min(scaleX, scaleY, 1); // Don't scale up beyond 100%
+        
+        // Center position
+        const x = (containerWidth - canvas.width * fitScale) / 2;
+        const y = (containerHeight - canvas.height * fitScale) / 2;
+        
+        // Smooth transition
+        const stage = stageRef.current;
+        const startScale = stage.scaleX();
+        const startPos = stage.position();
+        const duration = 300; // ms
+        const startTime = Date.now();
+        
+        const animate = () => {
+            const elapsed = Date.now() - startTime;
+            const progress = Math.min(elapsed / duration, 1);
+            
+            // Easing function (ease-out)
+            const eased = 1 - Math.pow(1 - progress, 3);
+            
+            const currentScale = startScale + (fitScale - startScale) * eased;
+            const currentX = startPos.x + (x - startPos.x) * eased;
+            const currentY = startPos.y + (y - startPos.y) * eased;
+            
+            stage.scale({ x: currentScale, y: currentScale });
+            stage.position({ x: currentX, y: currentY });
+            stage.batchDraw();
+            
+            if (progress < 1) {
+                requestAnimationFrame(animate);
+            } else {
+                setStage({ scale: fitScale, x, y });
+            }
+        };
+        
+        animate();
+    }, [currentPage, pageCanvases, stageSize]);
+
+    // Auto-center when page changes
+    useEffect(() => {
+        if (pageCanvases[currentPage] && stageRef.current) {
+            // Small delay to ensure page is rendered
+            const timer = setTimeout(() => {
+                centerView();
+            }, 100);
+            return () => clearTimeout(timer);
+        }
+    }, [currentPage, pageCanvases, centerView]);
+
     // Memoize the Heavy PDF Layer
     const backgroundPDF = useMemo(() => {
         if (!pageCanvases[currentPage]) return null;
@@ -529,7 +864,12 @@ export default function CanvasPdfEditor() {
                 shadowOpacity={0.3}
             />
         );
-    }, [pageCanvases, currentPage]);
+    }, [pageCanvases, currentPage, stageSize]);
+    
+    // Toggle zoom mode
+    const toggleZoomMode = useCallback(() => {
+        setTool(prevTool => prevTool === 'zoom' ? 'hand' : 'zoom');
+    }, []);
 
     return (
         <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden select-none">
@@ -541,16 +881,48 @@ export default function CanvasPdfEditor() {
                 </div>
                 <div className="flex gap-2">
                     <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
-                        <button onClick={() => setTool('select')} className={`p-2 rounded ${tool === 'select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                        <button onClick={() => setTool('select')} className={`p-2 rounded ${tool === 'select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Select Tool">
                             <MousePointer2 size={18} />
                         </button>
-                        <button onClick={() => setTool('hand')} className={`p-2 rounded ${tool === 'hand' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                        <button onClick={() => setTool('hand')} className={`p-2 rounded ${tool === 'hand' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Pan Tool (Space)">
                             <Hand size={18} />
                         </button>
-                        <button onClick={() => setTool('area-select')} className={`p-2 rounded ${tool === 'area-select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`}>
+                        <button onClick={() => setTool('area-select')} className={`p-2 rounded ${tool === 'area-select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Area Select Tool">
                             <Scan size={18} />
                         </button>
                     </div>
+                    
+                    <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
+                        <button 
+                            onClick={toggleZoomMode}
+                            className={`p-2 rounded ${tool === 'zoom' ? 'bg-yellow-600 hover:bg-yellow-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
+                            title="Zoom Mode (Click & Drag Up/Down)"
+                        >
+                            <ZoomIn size={18} />
+                        </button>
+                        <button 
+                            onClick={() => setTool(tool === 'hand' ? 'select' : 'hand')}
+                            className={`p-2 rounded ${tool === 'hand' ? 'bg-green-600 hover:bg-green-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
+                            title="Pan Mode (Default)"
+                        >
+                            <Move size={18} />
+                        </button>
+                    </div>
+
+                    {file && (
+                        <div className="flex items-center gap-3">
+                            <span className="text-xs text-neutral-400 font-mono bg-neutral-800 px-2 py-1 rounded">
+                                {Math.round(stage.scale * 100)}%
+                            </span>
+                            <button 
+                                onClick={centerView}
+                                className="p-2 bg-neutral-800 rounded-lg hover:bg-neutral-700 transition-colors"
+                                title="Center view"
+                            >
+                                <Maximize2 size={18} />
+                            </button>
+                        </div>
+                    )}
 
                     {file && patches.length > 0 && (
                         <button
@@ -571,22 +943,126 @@ export default function CanvasPdfEditor() {
             </div>
 
 
-            <div className="flex-1 relative bg-[#1a1a1a]">
-                <Stage
-                    width={stageSize.width}
-                    height={stageSize.height}
-                    scaleX={stage.scale}
-                    scaleY={stage.scale}
-                    x={stage.x}
-                    y={stage.y}
-                    draggable={tool === 'hand'}
-                    onWheel={handleWheel}
-                    onMouseDown={handleMouseDown}
-                    onMouseMove={handleMouseMove}
-                    onMouseUp={handleMouseUp}
-                    ref={stageRef}
-                    className="bg-[#0f0f0f]"
-                >
+            <div className="flex flex-1 relative bg-[#1a1a1a] overflow-hidden">
+                {/* Thumbnails Sidebar */}
+                {numPages > 0 && (
+                    <div className={`${showThumbnails ? 'w-[200px]' : 'w-[40px]'} bg-[#111111] border-r border-white/10 transition-all duration-300 ease-in-out overflow-hidden flex flex-col h-full`}>
+                        {showThumbnails ? (
+                            <>
+                                <div className="p-3 border-b border-white/10 flex items-center justify-between flex-shrink-0">
+                                    <h3 className="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Pages ({numPages})</h3>
+                                    <button
+                                        onClick={() => setShowThumbnails(false)}
+                                        className="p-1.5 hover:bg-white/10 rounded transition-colors text-neutral-400 hover:text-white"
+                                        title="Collapse sidebar"
+                                    >
+                                        <ChevronLeft size={14} />
+                                    </button>
+                                </div>
+                                <div className="flex-1 overflow-y-auto p-2 min-h-0 sidebar-scroll">
+                                    <DndContext
+                                        sensors={sensors}
+                                        collisionDetection={closestCenter}
+                                        onDragEnd={(event) => {
+                                            const { active, over } = event;
+                                            if (over && active.id !== over.id) {
+                                                const oldIndex = pageOrder.indexOf(active.id);
+                                                const newIndex = pageOrder.indexOf(over.id);
+                                                const newOrder = [...pageOrder];
+                                                newOrder.splice(oldIndex, 1);
+                                                newOrder.splice(newIndex, 0, active.id);
+                                                setPageOrder(newOrder);
+                                            }
+                                        }}
+                                    >
+                                        <SortableContext items={pageOrder} strategy={verticalListSortingStrategy}>
+                                            <div className="space-y-2">
+                                                {pageOrder.map((pageNum) => (
+                                                    <CompactThumbnail
+                                                        key={pageNum}
+                                                        pageNum={pageNum}
+                                                        canvas={pageCanvases[pageNum]}
+                                                        isActive={pageNum === currentPage}
+                                                        onClick={() => setCurrentPage(pageNum)}
+                                                    />
+                                                ))}
+                                            </div>
+                                        </SortableContext>
+                                    </DndContext>
+                                </div>
+                            </>
+                        ) : (
+                            /* Collapsed State */
+                            <>
+                                {/* Edge hover area for expand */}
+                                <div 
+                                    className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-indigo-600/20 cursor-pointer transition-colors z-10"
+                                    onClick={() => setShowThumbnails(true)}
+                                    title="Click to expand sidebar"
+                                />
+                                
+                                <div className="p-2 border-b border-white/10 flex items-center justify-center flex-shrink-0">
+                                    <button
+                                        onClick={() => setShowThumbnails(true)}
+                                        className="p-2 hover:bg-indigo-600 rounded transition-colors text-neutral-300 hover:text-white bg-white/5 border border-white/10"
+                                        title="Expand sidebar"
+                                    >
+                                        <ChevronRight size={16} />
+                                    </button>
+                                </div>
+                                <div className="flex-1 overflow-y-auto py-2 px-1 min-h-0 sidebar-scroll">
+                                    <div className="flex flex-col items-center space-y-1">
+                                        {pageOrder.map((pageNum) => (
+                                            <button
+                                                key={pageNum}
+                                                onClick={() => setCurrentPage(pageNum)}
+                                                className={`w-6 h-6 text-xs rounded transition-colors flex-shrink-0 ${
+                                                    pageNum === currentPage 
+                                                        ? 'bg-indigo-600 text-white' 
+                                                        : 'bg-white/10 text-neutral-400 hover:bg-white/20 hover:text-white'
+                                                }`}
+                                                title={`Page ${pageNum}`}
+                                            >
+                                                {pageNum}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                )}
+
+                {/* Main Canvas Area */}
+                <div className="flex-1 relative overflow-auto pdf-canvas-container">
+                    <div className="min-h-full min-w-full">
+                        <Stage
+                            width={stageSize.width}
+                            height={stageSize.height}
+                            scaleX={stage.scale}
+                            scaleY={stage.scale}
+                            x={stage.x}
+                            y={stage.y}
+                            draggable={tool === 'hand' && !isPanning && !isZoomDragging}
+                            onWheel={handleWheel}
+                            onMouseDown={handleMouseDown}
+                            onMouseMove={handleMouseMove}
+                            onMouseUp={handleMouseUp}
+                            ref={stageRef}
+                            className="bg-[#0f0f0f]"
+                            style={{ 
+                                cursor: isPanning ? 'grabbing' : 
+                                       isZoomDragging ? 'ns-resize' :
+                                       (isSpacePressed || tool === 'hand') ? 'grab' : 
+                                       tool === 'area-select' ? 'crosshair' :
+                                       tool === 'zoom' ? 'zoom-in' : 'default'
+                            }}
+                            onContextMenu={(e) => {
+                                if (tool === 'zoom') {
+                                    e.evt.preventDefault(); // Prevent context menu in zoom mode
+                                }
+                            }}
+                        >
                     <Layer>
                         {/* PDF Page - Single Page View */}
                         {backgroundPDF}
@@ -619,11 +1095,12 @@ export default function CanvasPdfEditor() {
                             />
                         )}
 
-                        <Transformer ref={transformerRef} />
-                    </Layer>
-                </Stage>
+                            <Transformer ref={transformerRef} />
+                        </Layer>
+                    </Stage>
+                    </div>
 
-                {/* Properties Panel Sidebar */}
+                    {/* Properties Panel Sidebar */}
                 {selectedId && patches.find(p => p.id === selectedId) && (
                     <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
                         <PropertiesPanel
@@ -638,40 +1115,8 @@ export default function CanvasPdfEditor() {
                     </div>
                 )}
 
-                {/* Thumbnail Strip at Bottom */}
-                {numPages > 0 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-32 bg-[#1a1a1a] border-t border-white/10 p-4 overflow-x-auto">
-                        <DndContext
-                            sensors={sensors}
-                            collisionDetection={closestCenter}
-                            onDragEnd={(event) => {
-                                const { active, over } = event;
-                                if (over && active.id !== over.id) {
-                                    const oldIndex = pageOrder.indexOf(active.id);
-                                    const newIndex = pageOrder.indexOf(over.id);
-                                    const newOrder = [...pageOrder];
-                                    newOrder.splice(oldIndex, 1);
-                                    newOrder.splice(newIndex, 0, active.id);
-                                    setPageOrder(newOrder);
-                                }
-                            }}
-                        >
-                            <SortableContext items={pageOrder} strategy={horizontalListSortingStrategy}>
-                                <div className="flex gap-3 h-full">
-                                    {pageOrder.map((pageNum) => (
-                                        <SortableThumbnail
-                                            key={pageNum}
-                                            pageNum={pageNum}
-                                            canvas={pageCanvases[pageNum]}
-                                            isActive={pageNum === currentPage}
-                                            onClick={() => setCurrentPage(pageNum)}
-                                        />
-                                    ))}
-                                </div>
-                            </SortableContext>
-                        </DndContext>
-                    </div>
-                )}
+                </div>
+
             </div>
 
             {/* Hidden Offscreen PDF Rendering */}
