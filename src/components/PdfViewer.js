@@ -25,6 +25,35 @@ import Toast from './Toast';
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 
+// Mobile Detection Hook
+function useIsMobile() {
+    const [isMobile, setIsMobile] = useState(false);
+
+    useEffect(() => {
+        const checkMobile = () => {
+            setIsMobile(window.innerWidth < 768); // Tailwind 'md' breakpoint
+        };
+
+        checkMobile();
+        window.addEventListener('resize', checkMobile);
+        return () => window.removeEventListener('resize', checkMobile);
+    }, []);
+
+    return isMobile;
+}
+
+// Helper to get distance between two points
+function getDistance(p1, p2) {
+    return Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
+}
+
+// Helper to get center of two points
+function getCenter(p1, p2) {
+    return {
+        x: (p1.x + p2.x) / 2,
+        y: (p1.y + p2.y) / 2,
+    };
+}
 
 
 // Compact Thumbnail Component for sidebar
@@ -226,6 +255,8 @@ const URLImage = ({ patch, isSelected, onSelect, onChange }) => {
 };
 
 export default function CanvasPdfEditor() {
+    const isMobile = useIsMobile();
+
     // Add slider styles to head
     useEffect(() => {
         if (typeof document !== 'undefined') {
@@ -359,6 +390,93 @@ export default function CanvasPdfEditor() {
     const zoomDragStart = useRef({ x: 0, y: 0, scale: 1 });
     const zoomDragPointer = useRef({ x: 0, y: 0 });
 
+    // Touch Handling State (Pinch Zoom)
+    const lastCenter = useRef(null);
+    const lastDist = useRef(0);
+
+    const handleTouchStart = (e) => {
+        if (e.evt.touches.length === 2) {
+            e.evt.preventDefault(); // Prevent browser zoom
+            const touch1 = e.evt.touches[0];
+            const touch2 = e.evt.touches[1];
+
+            lastDist.current = getDistance(
+                { x: touch1.clientX, y: touch1.clientY },
+                { x: touch2.clientX, y: touch2.clientY }
+            );
+
+            lastCenter.current = getCenter(
+                { x: touch1.clientX, y: touch1.clientY },
+                { x: touch2.clientX, y: touch2.clientY }
+            );
+        }
+    };
+
+    const handleTouchMove = (e) => {
+        const stage = stageRef.current;
+        if (!stage) return;
+
+        if (e.evt.touches.length === 2) {
+            e.evt.preventDefault();
+
+            const touch1 = e.evt.touches[0];
+            const touch2 = e.evt.touches[1];
+
+            const newDist = getDistance(
+                { x: touch1.clientX, y: touch1.clientY },
+                { x: touch2.clientX, y: touch2.clientY }
+            );
+
+            const newCenter = getCenter(
+                { x: touch1.clientX, y: touch1.clientY },
+                { x: touch2.clientX, y: touch2.clientY }
+            );
+
+            if (!lastCenter.current || lastDist.current === 0) {
+                return;
+            }
+
+            const pointTo = {
+                x: (lastCenter.current.x - stage.x()) / stage.scaleX(),
+                y: (lastCenter.current.y - stage.y()) / stage.scaleX(),
+            };
+
+            const scale = stage.scaleX() * (newDist / lastDist.current);
+
+            const dx = newCenter.x - lastCenter.current.x;
+            const dy = newCenter.y - lastCenter.current.y;
+
+            const newPos = {
+                x: newCenter.x - pointTo.x * scale,
+                y: newCenter.y - pointTo.y * scale,
+            };
+
+            stage.scale({ x: scale, y: scale });
+            stage.position(newPos);
+            stage.batchDraw();
+
+            lastDist.current = newDist;
+            lastCenter.current = newCenter;
+        }
+    };
+
+    const handleTouchEnd = (e) => {
+        if (e.evt.touches.length < 2) {
+            lastDist.current = 0;
+            lastCenter.current = null;
+
+            // Sync React state
+            const stage = stageRef.current;
+            if (stage) {
+                setStage({
+                    scale: stage.scaleX(),
+                    x: stage.x(),
+                    y: stage.y()
+                });
+            }
+        }
+    };
+
     // AI Generation
     const [pendingSelection, setPendingSelection] = useState(null);
     const [isGenerating, setIsGenerating] = useState(false);
@@ -399,6 +517,13 @@ export default function CanvasPdfEditor() {
         }
     }, [numPages]);
 
+    // Close thumbnails on mobile by default
+    useEffect(() => {
+        if (isMobile) {
+            setShowThumbnails(false);
+        }
+    }, [isMobile]);
+
     // Load user credits on component mount
     useEffect(() => {
         if (user?.uid) {
@@ -409,7 +534,7 @@ export default function CanvasPdfEditor() {
     // Resize handling
     useEffect(() => {
         const checkSize = () => {
-            const sidebarWidth = numPages > 0 ? (showThumbnails ? 200 : 40) : 0;
+            const sidebarWidth = (numPages > 0 && !isMobile) ? (showThumbnails ? 200 : 40) : 0;
             setStageSize({
                 width: window.innerWidth - sidebarWidth,
                 height: window.innerHeight - 56 // New Header height (56px)
@@ -418,7 +543,7 @@ export default function CanvasPdfEditor() {
         checkSize();
         window.addEventListener('resize', checkSize);
         return () => window.removeEventListener('resize', checkSize);
-    }, [showThumbnails, numPages]);
+    }, [showThumbnails, numPages, isMobile]);
 
     // Add keyboard listeners for space key panning
     useEffect(() => {
@@ -1011,23 +1136,23 @@ export default function CanvasPdfEditor() {
         <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden select-none">
             {/* TOOLBAR */}
             {/* TOP HEADER */}
-            <div className="h-14 border-b border-white/5 flex items-center justify-between px-6 bg-[#1a1a1a]/95 backdrop-blur-md z-50 transition-all duration-300">
+            <div className={`h-14 border-b border-white/5 flex items-center justify-between ${isMobile ? 'px-4' : 'px-6'} bg-[#1a1a1a]/95 backdrop-blur-md z-50 transition-all duration-300`}>
                 <div className="flex items-center gap-4">
                     <div className="flex items-center gap-3">
                         <div className="flex items-center justify-center h-8 w-8 rounded-lg bg-white/5 border border-white/10 shadow-inner">
                             <Expand className="h-5 w-5 text-white" />
                         </div>
-                        <span className="font-bold text-lg tracking-tight text-white">Canvas Pro</span>
+                        {!isMobile && <span className="font-bold text-lg tracking-tight text-white">Canvas Pro</span>}
                     </div>
                     {file && (
                         <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/5">
-                            <span className="text-xs text-neutral-400 font-mono max-w-[200px] truncate">{file.name}</span>
+                            <span className={`text-xs text-neutral-400 font-mono truncate ${isMobile ? 'max-w-[100px]' : 'max-w-[200px]'}`}>{file.name}</span>
                         </div>
                     )}
                 </div>
 
                 <div className="flex items-center gap-4">
-                    {file && (
+                    {file && !isMobile && (
                         <div className="flex items-center gap-2 mr-2">
                             <div className="flex items-center bg-black/20 rounded-lg p-1 border border-white/5">
                                 <span className="text-xs text-neutral-400 font-mono px-3 py-1 min-w-[50px] text-center">
@@ -1048,16 +1173,18 @@ export default function CanvasPdfEditor() {
                     {user && (
                         <div className="flex items-center gap-3">
                             {/* Credits Display */}
-                            <CreditsDisplay
-                                onBuyCredits={() => {
-                                    if (userIsAdmin) {
-                                        setShowAdminPanel(true);
-                                    } else {
-                                        setShowPricing(true);
-                                    }
-                                }}
-                                showAdminButton={true}
-                            />
+                            {!isMobile && (
+                                <CreditsDisplay
+                                    onBuyCredits={() => {
+                                        if (userIsAdmin) {
+                                            setShowAdminPanel(true);
+                                        } else {
+                                            setShowPricing(true);
+                                        }
+                                    }}
+                                    showAdminButton={true}
+                                />
+                            )}
 
                             {/* User Profile Pill */}
                             <div className="flex items-center gap-2 pl-1 pr-1 py-1 bg-white/5 rounded-full border border-white/5 hover:border-white/10 transition-colors">
@@ -1065,7 +1192,7 @@ export default function CanvasPdfEditor() {
                                     {user.email[0].toUpperCase()}
                                 </div>
 
-                                {userIsAdmin && (
+                                {userIsAdmin && !isMobile && (
                                     <span className="text-[10px] font-bold bg-white/10 text-neutral-300 px-2 py-0.5 rounded-full border border-indigo-500/20 mr-1">
                                         ADMIN
                                     </span>
@@ -1101,13 +1228,13 @@ export default function CanvasPdfEditor() {
                             onClick={exportPDF}
                             className="bg-white hover:bg-neutral-200 text-black px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-lg shadow-white/10 flex items-center gap-2"
                         >
-                            <Download size={16} /> Export
+                            <Download size={16} /> {!isMobile && "Export"}
                         </button>
                     )}
 
                     {!file && (
                         <label className="bg-white text-black px-4 py-2 rounded-lg text-sm font-bold cursor-pointer hover:bg-neutral-200 transition-colors flex items-center gap-2 shadow-lg shadow-white/10">
-                            <Upload size={16} /> Upload PDF
+                            <Upload size={16} /> {!isMobile && "Upload PDF"}
                             <input type="file" className="hidden" accept="application/pdf" onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])} />
                         </label>
                     )}
@@ -1118,19 +1245,33 @@ export default function CanvasPdfEditor() {
             <div className="flex flex-1 relative bg-[#1a1a1a] overflow-hidden">
                 {/* Thumbnails Sidebar */}
                 {numPages > 0 && (
-                    <div className={`${showThumbnails ? 'w-[200px]' : 'w-[40px]'} bg-[#111111] border-r border-white/10 transition-all duration-300 ease-in-out overflow-hidden flex flex-col h-full`}>
-                        {showThumbnails ? (
-                            <>
-                                <div className="p-3 border-b border-white/10 flex items-center justify-between flex-shrink-0">
-                                    <h3 className="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Pages ({numPages})</h3>
-                                    <button
-                                        onClick={() => setShowThumbnails(false)}
-                                        className="p-1.5 hover:bg-white/10 rounded transition-colors text-neutral-400 hover:text-white"
-                                        title="Collapse sidebar"
-                                    >
-                                        <ChevronLeft size={14} />
-                                    </button>
-                                </div>
+                    <>
+                        {/* Mobile Overlay */}
+                        {isMobile && showThumbnails && (
+                            <div
+                                className="fixed inset-0 bg-black/50 z-40 backdrop-blur-sm"
+                                onClick={() => setShowThumbnails(false)}
+                            />
+                        )}
+                        <div className={`
+                            ${isMobile
+                                ? `fixed inset-y-0 left-0 z-50 w-[240px] shadow-2xl transform ${showThumbnails ? 'translate-x-0' : '-translate-x-full'}`
+                                : `${showThumbnails ? 'w-[200px]' : 'w-[40px]'} border-r border-white/10`
+                            }
+                            bg-[#111111] transition-all duration-300 ease-in-out overflow-hidden flex flex-col h-full
+                        `}>
+                            {(showThumbnails || isMobile) ? (
+                                <>
+                                    <div className="p-3 border-b border-white/10 flex items-center justify-between flex-shrink-0">
+                                        <h3 className="text-xs font-semibold text-neutral-400 uppercase tracking-wide">Pages ({numPages})</h3>
+                                        <button
+                                            onClick={() => setShowThumbnails(false)}
+                                            className="p-1.5 hover:bg-white/10 rounded transition-colors text-neutral-400 hover:text-white"
+                                            title="Collapse sidebar"
+                                        >
+                                            <ChevronLeft size={14} />
+                                        </button>
+                                    </div>
                                 <div className="flex-1 overflow-y-auto p-2 min-h-0 sidebar-scroll">
                                     <DndContext
                                         sensors={sensors}
@@ -1162,46 +1303,47 @@ export default function CanvasPdfEditor() {
                                         </SortableContext>
                                     </DndContext>
                                 </div>
-                            </>
-                        ) : (
-                            /* Collapsed State */
-                            <>
-                                {/* Edge hover area for expand */}
-                                <div
-                                    className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-white/10 cursor-pointer transition-colors z-10"
-                                    onClick={() => setShowThumbnails(true)}
-                                    title="Click to expand sidebar"
-                                />
-
-                                <div className="p-2 border-b border-white/10 flex items-center justify-center flex-shrink-0">
-                                    <button
+                                </>
+                            ) : (
+                                /* Collapsed State (Desktop only) */
+                                <>
+                                    {/* Edge hover area for expand */}
+                                    <div
+                                        className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-white/10 cursor-pointer transition-colors z-10"
                                         onClick={() => setShowThumbnails(true)}
-                                        className="p-2 hover:bg-white/10 rounded transition-colors text-neutral-300 hover:text-white bg-white/5 border border-white/10"
-                                        title="Expand sidebar"
-                                    >
-                                        <ChevronRight size={16} />
-                                    </button>
-                                </div>
-                                <div className="flex-1 overflow-y-auto py-2 px-1 min-h-0 sidebar-scroll">
-                                    <div className="flex flex-col items-center space-y-1">
-                                        {pageOrder.map((pageNum) => (
-                                            <button
-                                                key={pageNum}
-                                                onClick={() => setCurrentPage(pageNum)}
-                                                className={`w-6 h-6 text-xs rounded transition-colors flex-shrink-0 ${pageNum === currentPage
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'bg-white/10 text-neutral-400 hover:bg-white/20 hover:text-white'
-                                                    }`}
-                                                title={`Page ${pageNum}`}
-                                            >
-                                                {pageNum}
-                                            </button>
-                                        ))}
+                                        title="Click to expand sidebar"
+                                    />
+
+                                    <div className="p-2 border-b border-white/10 flex items-center justify-center flex-shrink-0">
+                                        <button
+                                            onClick={() => setShowThumbnails(true)}
+                                            className="p-2 hover:bg-white/10 rounded transition-colors text-neutral-300 hover:text-white bg-white/5 border border-white/10"
+                                            title="Expand sidebar"
+                                        >
+                                            <ChevronRight size={16} />
+                                        </button>
                                     </div>
-                                </div>
-                            </>
-                        )}
-                    </div>
+                                    <div className="flex-1 overflow-y-auto py-2 px-1 min-h-0 sidebar-scroll">
+                                        <div className="flex flex-col items-center space-y-1">
+                                            {pageOrder.map((pageNum) => (
+                                                <button
+                                                    key={pageNum}
+                                                    onClick={() => setCurrentPage(pageNum)}
+                                                    className={`w-6 h-6 text-xs rounded transition-colors flex-shrink-0 ${pageNum === currentPage
+                                                        ? 'bg-indigo-600 text-white'
+                                                        : 'bg-white/10 text-neutral-400 hover:bg-white/20 hover:text-white'
+                                                        }`}
+                                                    title={`Page ${pageNum}`}
+                                                >
+                                                    {pageNum}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    </>
                 )}
 
                 {/* Main Canvas Area */}
@@ -1216,6 +1358,9 @@ export default function CanvasPdfEditor() {
                             y={stage.y}
                             draggable={tool === 'hand' && !isPanning && !isZoomDragging}
                             onWheel={handleWheel}
+                            onTouchStart={handleTouchStart}
+                            onTouchMove={handleTouchMove}
+                            onTouchEnd={handleTouchEnd}
                             onMouseDown={handleMouseDown}
                             onMouseMove={handleMouseMove}
                             onMouseUp={handleMouseUp}
@@ -1290,23 +1435,27 @@ export default function CanvasPdfEditor() {
                     </div>
 
                     {/* FLOATING TOOLBAR */}
-                    <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-40 bg-neutral-900/90 backdrop-blur-xl border border-white/10 rounded-full shadow-2xl p-1.5 flex items-center gap-1 transition-all duration-300">
+                    <div className={`fixed z-40 transition-all duration-300 ${
+                        isMobile
+                        ? 'bottom-0 left-0 right-0 bg-neutral-900 border-t border-white/10 p-3 flex justify-around items-center pb-safe'
+                        : 'bottom-8 left-1/2 -translate-x-1/2 bg-neutral-900/90 backdrop-blur-xl border border-white/10 rounded-full shadow-2xl p-1.5 flex items-center gap-1'
+                    }`}>
                         <button
                             onClick={() => setTool('select')}
                             className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'select' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
                         >
                             <MousePointer2 size={20} />
-                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Select</span>
+                            {!isMobile && <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Select</span>}
                         </button>
 
-                        <div className="w-px h-6 bg-white/10 mx-1"></div>
+                        {!isMobile && <div className="w-px h-6 bg-white/10 mx-1"></div>}
 
                         <button
                             onClick={() => setTool('hand')}
                             className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'hand' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
                         >
                             <Hand size={20} />
-                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Pan (Space)</span>
+                            {!isMobile && <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Pan (Space)</span>}
                         </button>
 
                         <button
@@ -1314,33 +1463,44 @@ export default function CanvasPdfEditor() {
                             className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'area-select' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
                         >
                             <Scan size={20} />
-                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Area Select</span>
+                            {!isMobile && <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Area Select</span>}
                         </button>
 
-                        <div className="w-px h-6 bg-white/10 mx-1"></div>
+                        {!isMobile && <div className="w-px h-6 bg-white/10 mx-1"></div>}
 
                         <button
                             onClick={toggleZoomMode}
                             className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'zoom' ? 'bg-yellow-500 text-black shadow-lg shadow-yellow-500/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
                         >
                             <ZoomIn size={20} />
-                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Zoom Mode</span>
+                            {!isMobile && <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Zoom Mode</span>}
                         </button>
                     </div>
 
-                    {/* Properties Panel Sidebar */}
+                    {/* Properties Panel (Sidebar on Desktop, Bottom Sheet on Mobile) */}
                     {selectedId && patches.find(p => p.id === selectedId) && (
-                        <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
-                            <PropertiesPanel
-                                patch={patches.find(p => p.id === selectedId)}
-                                stageRef={stageRef}
-                                onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
-                                onDelete={() => {
-                                    setPatches(ps => ps.filter(p => p.id !== selectedId));
-                                    setSelectedId(null);
-                                }}
-                            />
-                        </div>
+                        <>
+                            {isMobile && (
+                                <div className="fixed inset-0 bg-black/50 z-40 backdrop-blur-sm" onClick={() => setSelectedId(null)} />
+                            )}
+                            <div className={`
+                                ${isMobile
+                                    ? 'fixed bottom-0 left-0 right-0 z-50 border-t border-white/10 rounded-t-2xl max-h-[60vh]'
+                                    : 'absolute right-0 top-0 bottom-0 w-80 border-l border-white/10'
+                                }
+                                bg-[#1a1a1a] p-6 shadow-xl overflow-y-auto
+                            `}>
+                                <PropertiesPanel
+                                    patch={patches.find(p => p.id === selectedId)}
+                                    stageRef={stageRef}
+                                    onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
+                                    onDelete={() => {
+                                        setPatches(ps => ps.filter(p => p.id !== selectedId));
+                                        setSelectedId(null);
+                                    }}
+                                />
+                            </div>
+                        </>
                     )}
 
                 </div>
