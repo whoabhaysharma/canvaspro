@@ -1,7 +1,8 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider, connectAuthEmulator } from "firebase/auth";
+import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { getAnalytics, isSupported } from "firebase/analytics";
-import { getFunctions, connectFunctionsEmulator } from "firebase/functions";
+import { getFunctions } from "firebase/functions";
+import { getFirestore } from "firebase/firestore";
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
@@ -20,6 +21,7 @@ let auth;
 let googleProvider;
 let analytics;
 let functions;
+let db;
 
 if (typeof window !== "undefined" || process.env.NEXT_PUBLIC_FIREBASE_API_KEY) {
     try {
@@ -29,12 +31,9 @@ if (typeof window !== "undefined" || process.env.NEXT_PUBLIC_FIREBASE_API_KEY) {
 
         // Initialize Functions
         functions = getFunctions(app);
-
-        // Connect to emulators in development
-        if (process.env.NODE_ENV === 'development') {
-            connectFunctionsEmulator(functions, "localhost", 5001);
-            connectAuthEmulator(auth, "http://localhost:9099");
-        }
+        
+        // Initialize Firestore
+        db = getFirestore(app);
 
         // Initialize Analytics only on client side
         if (typeof window !== "undefined") {
@@ -49,4 +48,4 @@ if (typeof window !== "undefined" || process.env.NEXT_PUBLIC_FIREBASE_API_KEY) {
     }
 }
 
-export { auth, googleProvider, analytics, functions };
+export { auth, googleProvider, analytics, functions, db };

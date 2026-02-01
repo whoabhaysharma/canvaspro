@@ -5,19 +5,29 @@ import { Document, Page, pdfjs } from "react-pdf";
 import { Stage, Layer, Image as KonvaImage, Transformer, Rect } from 'react-konva';
 import Konva from 'konva';
 import useImage from 'use-image';
-import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download, Maximize2, ChevronLeft, ChevronRight, Move } from "lucide-react";
+import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download, Maximize2, ChevronLeft, ChevronRight, Move, CreditCard, LogOut, User, History as HistoryIcon, X } from "lucide-react";
 import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase";
+import { functions, db } from "@/lib/firebase";
+import { collection, query, where, orderBy, getDocs } from "firebase/firestore";
 import { PDFDocument } from 'pdf-lib';
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, horizontalListSortingStrategy, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import CreditsDisplay, { dispatchCreditsUpdated } from './CreditsDisplay';
+import AdminPanel from './AdminPanel';
+import { usePayment } from '@/hooks/usePayment';
+import { useAuth } from '@/hooks/useAuth';
+import { isAdmin, ensureUserDocument } from '@/lib/payment';
+import Toast from './Toast';
 
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
+
+
+
 // Compact Thumbnail Component for sidebar
 function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ 
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
         id: pageNum,
         disabled: false // Enable sorting but handle clicks separately
     });
@@ -40,12 +50,11 @@ function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
         <div
             ref={setNodeRef}
             style={style}
-            className={`relative rounded border transition-all group $${
-                isActive ? 'border-indigo-500 bg-indigo-500/10' : 'border-white/10 hover:border-white/20 hover:bg-white/5'
-            }`}
+            className={`relative rounded border transition-all group $${isActive ? 'border-indigo-500 bg-indigo-500/10' : 'border-white/10 hover:border-white/20 hover:bg-white/5'
+                }`}
         >
             {/* Drag handle area - left side with grip dots */}
-            <div 
+            <div
                 {...attributes}
                 {...listeners}
                 className="absolute left-1 top-1/2 -translate-y-1/2 w-3 h-8 bg-white/5 hover:bg-white/10 rounded cursor-grab active:cursor-grabbing z-10 flex items-center justify-center"
@@ -57,9 +66,9 @@ function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
                     <div className="w-1 h-1 bg-neutral-400 rounded-full"></div>
                 </div>
             </div>
-            
+
             {/* Click area - main content */}
-            <div 
+            <div
                 onClick={handleClick}
                 className="aspect-[3/4] p-2 cursor-pointer pl-6"
             >
@@ -68,10 +77,17 @@ function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
                         if (el && canvas) {
                             const ctx = el.getContext('2d');
                             const targetWidth = 150;
+                            // Handle High DPI
+                            const dpr = window.devicePixelRatio || 1;
                             const scale = targetWidth / canvas.width;
-                            el.width = targetWidth;
-                            el.height = canvas.height * scale;
-                            ctx.drawImage(canvas, 0, 0, el.width, el.height);
+
+                            el.width = targetWidth * dpr;
+                            el.height = canvas.height * scale * dpr;
+                            el.style.width = `${targetWidth}px`;
+                            el.style.height = `${canvas.height * scale}px`;
+
+                            ctx.scale(dpr, dpr);
+                            ctx.drawImage(canvas, 0, 0, targetWidth, canvas.height * scale);
                         }
                     }}
                     className="w-full h-full rounded shadow-sm pointer-events-none"
@@ -108,10 +124,16 @@ function SortableThumbnail({ pageNum, canvas, isActive, onClick }) {
                 ref={(el) => {
                     if (el && canvas) {
                         const ctx = el.getContext('2d');
+                        const dpr = window.devicePixelRatio || 1;
                         const scale = 100 / canvas.height; // Scale to 100px height
-                        el.width = canvas.width * scale;
-                        el.height = 100;
-                        ctx.drawImage(canvas, 0, 0, el.width, el.height);
+
+                        el.width = canvas.width * scale * dpr;
+                        el.height = 100 * dpr;
+                        el.style.width = `${canvas.width * scale}px`;
+                        el.style.height = '100px';
+
+                        ctx.scale(dpr, dpr);
+                        ctx.drawImage(canvas, 0, 0, canvas.width * scale, 100);
                     }
                 }}
                 className="rounded"
@@ -300,6 +322,14 @@ export default function CanvasPdfEditor() {
     const [numPages, setNumPages] = useState(0);
     const [pageCanvases, setPageCanvases] = useState({}); // Stores rendered PDF canvases { pageNum: canvas }
     const [pageOrder, setPageOrder] = useState([]); // Custom page ordering [1, 2, 3, ...]
+    const [pixelRatio, setPixelRatio] = useState(1);
+    const pdfScale = useMemo(() => Math.max(pixelRatio, 2) * 2, [pixelRatio]);
+
+    useEffect(() => {
+        if (typeof window !== 'undefined') {
+            setPixelRatio(window.devicePixelRatio || 1);
+        }
+    }, []);
 
     // Stage State
     const [stage, setStage] = useState({ scale: 1, x: 0, y: 0 });
@@ -316,12 +346,12 @@ export default function CanvasPdfEditor() {
     // Selection Rect State
     const [selectionRect, setSelectionRect] = useState(null); // { x, y, width, height }
     const isSelecting = useRef(false);
-    
+
     // Panning state
     const [isPanning, setIsPanning] = useState(false);
     const [isSpacePressed, setIsSpacePressed] = useState(false);
     const panStart = useRef({ x: 0, y: 0 });
-    
+
     // Zoom drag state
     const [isZoomDragging, setIsZoomDragging] = useState(false);
     const zoomDragStart = useRef({ x: 0, y: 0, scale: 1 });
@@ -330,6 +360,64 @@ export default function CanvasPdfEditor() {
     // AI Generation
     const [pendingSelection, setPendingSelection] = useState(null);
     const [isGenerating, setIsGenerating] = useState(false);
+
+    // Toast Notification
+    const [toast, setToast] = useState(null);
+    const showToast = (message, type = 'info') => {
+        setToast({ message, type });
+    };
+
+    // Payment and Credits
+    const [showAdminPanel, setShowAdminPanel] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const [historyTransactions, setHistoryTransactions] = useState([]);
+    const [loadingHistory, setLoadingHistory] = useState(false);
+    const { user, logout } = useAuth();
+
+    const loadHistory = async () => {
+        if (!user?.uid) return;
+        setLoadingHistory(true);
+        try {
+            const q = query(
+                collection(db, 'transactions'),
+                where('userId', '==', user.uid)
+                // orderBy removed to avoid index requirement
+            );
+            const snapshot = await getDocs(q);
+            const txs = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    id: doc.id,
+                    ...data,
+                    amount: data.amount !== undefined ? data.amount : data.credits
+                };
+            });
+
+            // Sort in memory (Newest first)
+            txs.sort((a, b) => {
+                const timeA = a.createdAt?.seconds || 0;
+                const timeB = b.createdAt?.seconds || 0;
+                return timeB - timeA;
+            });
+
+            setHistoryTransactions(txs);
+        } catch (error) {
+            console.error("Error loading history:", error);
+        } finally {
+            setLoadingHistory(false);
+        }
+    };
+    const { credits, loadCredits, useCredits, hasCredits } = usePayment();
+
+    // Check if current user is admin
+    const userIsAdmin = user && isAdmin(user.email);
+
+    // Ensure user document exists when user logs in
+    useEffect(() => {
+        if (user && user.uid && user.email) {
+            ensureUserDocument(user.uid, user.email).catch(console.error);
+        }
+    }, [user]);
 
     const stageRef = useRef(null);
     const transformerRef = useRef(null);
@@ -344,6 +432,13 @@ export default function CanvasPdfEditor() {
         }
     }, [numPages]);
 
+    // Load user credits on component mount
+    useEffect(() => {
+        if (user?.uid) {
+            loadCredits();
+        }
+    }, [user, loadCredits]);
+
     // Resize handling
     useEffect(() => {
         const checkSize = () => {
@@ -357,34 +452,34 @@ export default function CanvasPdfEditor() {
         window.addEventListener('resize', checkSize);
         return () => window.removeEventListener('resize', checkSize);
     }, [showThumbnails, numPages]);
-    
+
     // Add keyboard listeners for space key panning
     useEffect(() => {
         const handleKeyDown = (e) => {
             if (e.code === 'Space' && !e.repeat) {
                 // Only prevent default if not typing in an input field
-                const isInputField = e.target.tagName === 'INPUT' || 
-                                   e.target.tagName === 'TEXTAREA' || 
-                                   e.target.contentEditable === 'true' ||
-                                   e.target.isContentEditable ||
-                                   e.target.closest('textarea') ||
-                                   e.target.closest('input');
+                const isInputField = e.target.tagName === 'INPUT' ||
+                    e.target.tagName === 'TEXTAREA' ||
+                    e.target.contentEditable === 'true' ||
+                    e.target.isContentEditable ||
+                    e.target.closest('textarea') ||
+                    e.target.closest('input');
                 if (!isInputField) {
                     e.preventDefault();
                     setIsSpacePressed(true);
                 }
             }
         };
-        
+
         const handleKeyUp = (e) => {
             if (e.code === 'Space') {
                 // Only handle space key up if it's not in an input field
-                const isInputField = e.target.tagName === 'INPUT' || 
-                                   e.target.tagName === 'TEXTAREA' || 
-                                   e.target.contentEditable === 'true' ||
-                                   e.target.isContentEditable ||
-                                   e.target.closest('textarea') ||
-                                   e.target.closest('input');
+                const isInputField = e.target.tagName === 'INPUT' ||
+                    e.target.tagName === 'TEXTAREA' ||
+                    e.target.contentEditable === 'true' ||
+                    e.target.isContentEditable ||
+                    e.target.closest('textarea') ||
+                    e.target.closest('input');
                 if (!isInputField) {
                     e.preventDefault();
                     setIsSpacePressed(false);
@@ -392,10 +487,10 @@ export default function CanvasPdfEditor() {
                 }
             }
         };
-        
+
         window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('keyup', handleKeyUp);
-        
+
         return () => {
             window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('keyup', handleKeyUp);
@@ -426,26 +521,26 @@ export default function CanvasPdfEditor() {
     const handleWheel = (e) => {
         const stage = stageRef.current;
         if (!stage) return;
-        
+
         if (e.evt.ctrlKey || e.evt.metaKey || tool === 'zoom') {
             // ZOOM - velocity-based for natural feeling like Figma
             e.evt.preventDefault();
-            
+
             const oldScale = stage.scaleX();
             const pointer = stage.getPointerPosition();
-            
+
             // Use deltaY to determine zoom speed - faster scroll = faster zoom
             const delta = e.evt.deltaY;
             const speed = Math.abs(delta);
-            
+
             // Dynamic scale factor based on scroll speed
             // Slow scroll: smaller steps, Fast scroll: bigger steps
             const baseScale = 1.002;
             const speedMultiplier = Math.min(speed / 3, 50); // Cap at 50 for safety
             const scaleBy = Math.pow(baseScale, speedMultiplier);
-            
+
             let newScale = delta < 0 ? oldScale * scaleBy : oldScale / scaleBy;
-            
+
             // Smooth limits with easing near boundaries
             newScale = Math.max(0.05, Math.min(10, newScale)); // Wider range: 5% to 1000%
 
@@ -463,7 +558,7 @@ export default function CanvasPdfEditor() {
             stage.scale({ x: newScale, y: newScale });
             stage.position(newPos);
             stage.batchDraw();
-            
+
             // Update React state with slight delay to avoid blocking
             requestAnimationFrame(() => {
                 setStage({ scale: newScale, x: newPos.x, y: newPos.y });
@@ -471,14 +566,14 @@ export default function CanvasPdfEditor() {
         } else if (e.evt.shiftKey || tool === 'hand' || isSpacePressed) {
             // PAN - with shift key, hand tool, or space key pressed
             e.evt.preventDefault();
-            
+
             const panSpeed = 1.5;
             const newX = stage.x() - e.evt.deltaX;
             const newY = stage.y() - e.evt.deltaY;
-            
+
             stage.position({ x: newX, y: newY });
             stage.batchDraw();
-            
+
             requestAnimationFrame(() => {
                 setStage(prev => ({
                     ...prev,
@@ -489,14 +584,14 @@ export default function CanvasPdfEditor() {
         } else {
             // Default to panning when no modifier keys
             e.evt.preventDefault();
-            
+
             const panSpeed = 1.5;
             const newX = stage.x() - e.evt.deltaX;
             const newY = stage.y() - e.evt.deltaY;
-            
+
             stage.position({ x: newX, y: newY });
             stage.batchDraw();
-            
+
             requestAnimationFrame(() => {
                 setStage(prev => ({
                     ...prev,
@@ -511,9 +606,9 @@ export default function CanvasPdfEditor() {
     const handleMouseDown = (e) => {
         const stage = stageRef.current;
         if (!stage) return;
-        
+
         const pos = stage.getPointerPosition();
-        
+
         if (e.evt.button === 1 || isSpacePressed || tool === 'hand') {
             // Middle mouse button, space key, or hand tool - start panning
             e.evt.preventDefault();
@@ -523,14 +618,14 @@ export default function CanvasPdfEditor() {
             // Zoom mode - click and drag to zoom
             e.evt.preventDefault();
             setIsZoomDragging(true);
-            
+
             // Store initial state for zoom calculation
-            zoomDragStart.current = { 
-                x: pos.x, 
-                y: pos.y, 
-                scale: stage.scaleX() 
+            zoomDragStart.current = {
+                x: pos.x,
+                y: pos.y,
+                scale: stage.scaleX()
             };
-            
+
             // Store the exact click point for zoom centering
             zoomDragPointer.current = { x: pos.x, y: pos.y };
         } else if (tool === 'area-select') {
@@ -547,9 +642,9 @@ export default function CanvasPdfEditor() {
     const handleMouseMove = (e) => {
         const stage = stageRef.current;
         if (!stage) return;
-        
+
         const pos = stage.getPointerPosition();
-        
+
         if (isPanning) {
             // Pan the canvas
             stage.position({
@@ -557,7 +652,7 @@ export default function CanvasPdfEditor() {
                 y: pos.y - panStart.current.y
             });
             stage.batchDraw();
-            
+
             // Update state
             requestAnimationFrame(() => {
                 setStage(prev => ({
@@ -570,32 +665,32 @@ export default function CanvasPdfEditor() {
             // Zoom drag - vertical movement controls zoom level
             const deltaY = zoomDragStart.current.y - pos.y;
             const sensitivity = 0.005; // Increased sensitivity
-            
+
             // Calculate zoom factor based on drag distance
             const zoomMultiplier = Math.pow(1.01, deltaY);
             let newScale = zoomDragStart.current.scale * zoomMultiplier;
             newScale = Math.max(0.1, Math.min(newScale, 10));
-            
+
             // Get the initial click point for zoom center
             const zoomCenter = zoomDragPointer.current;
-            
+
             // Calculate the mouse point relative to the stage at the original scale
             const mousePointTo = {
                 x: (zoomCenter.x - stage.x()) / stage.scaleX(),
                 y: (zoomCenter.y - stage.y()) / stage.scaleY(),
             };
-            
+
             // Calculate new position to keep the zoom center fixed
             const newPos = {
                 x: zoomCenter.x - mousePointTo.x * newScale,
                 y: zoomCenter.y - mousePointTo.y * newScale,
             };
-            
+
             // Apply the transformation
             stage.scale({ x: newScale, y: newScale });
             stage.position(newPos);
             stage.batchDraw();
-            
+
             // Update React state
             setStage({ scale: newScale, x: newPos.x, y: newPos.y });
         } else if (tool === 'area-select' && isSelecting.current) {
@@ -633,9 +728,10 @@ export default function CanvasPdfEditor() {
         if (!cvs) return;
 
         // Capture from source canvas at full quality
+        // Scale coordinates up to match source canvas resolution
         const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = rect.width;
-        tempCanvas.height = rect.height;
+        tempCanvas.width = rect.width * pdfScale;
+        tempCanvas.height = rect.height * pdfScale;
         const ctx = tempCanvas.getContext('2d', {
             alpha: true,
             willReadFrequently: false
@@ -644,48 +740,57 @@ export default function CanvasPdfEditor() {
         // Disable image smoothing for crisp capture
         ctx.imageSmoothingEnabled = false;
 
-        // Draw clipped region from source canvas (rect x,y are already page-relative)
-        ctx.drawImage(cvs, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+        // Draw clipped region from source canvas
+        // Source coords (rect.x) are logical, need to scale to canvas coords
+        ctx.drawImage(
+            cvs,
+            rect.x * pdfScale,
+            rect.y * pdfScale,
+            rect.width * pdfScale,
+            rect.height * pdfScale,
+            0,
+            0,
+            tempCanvas.width,
+            tempCanvas.height
+        );
 
         // Use PNG for lossless quality
         setPendingSelection({
             pageNum: currentPage,
-            rect: rect, // Already page-relative
+            rect: rect, // Already page-relative (logical)
             imageData: tempCanvas.toDataURL('image/png', 1.0) // PNG at max quality
         });
     };
 
     const handleGenerate = async (prompt) => {
         if (!pendingSelection) return;
+
+        // Check if user is authenticated
+        if (!user) {
+            showToast('Please login to use AI generation features.', 'error');
+            return;
+        }
+
+        // Check if user has sufficient credits
+        if (!hasCredits(1)) {
+            if (userIsAdmin) {
+                showToast('Even admins need credits! Please add some credits using the admin panel.', 'info');
+                setShowAdminPanel(true);
+            } else {
+                showToast('Insufficient credits. Please contact the administrator.', 'error');
+            }
+            return;
+        }
+
         setIsGenerating(true);
         try {
             // Call Firebase function to generate image
+            // Note: Credit deduction happens atomically in the cloud function
             const call = httpsCallable(functions, 'generateImage');
             const res = await call({ image: pendingSelection.imageData, prompt });
             const dataUrl = `data:${res.data.mimeType};base64,${res.data.image}`;
 
             // Create new patch with generated image
-
-            // Calculate absolute Y for the new patch (which is page-relative + pageY)
-            // Wait, our Konva world is continuous vertical stack.
-            // But our Patch model stores `y` relative to PAGE.
-            // So we need to compute `y` correctly when displaying (pageOffset + patch.y)
-            // AND here we store just `patch.y` (page-relative).
-            // BUT `URLImage` is rendered inside `Layer`. We need to position it ABSOLUTELY in the world.
-
-            // Refactoring Patch Model: Let's store ABSOLUTE world coordinates for simplicity in Konva?
-            // User might re-order pages later? No, PDF is static.
-            // Absolute coordinates are easiest for Konva.
-
-            // Wait, previous code stored page-relative Y.
-            // Let's stick to Absolute World Coordinates for the `patches` state to make Konva Drag/Drop easy.
-            // If we need to export back to PDF coordinates later, we subtract page offset.
-
-            // So: calculate Absolute Y where the selection was.
-            // The `pendingSelection.rect` has `y` relative to page (from logic above).
-            // Actually `captureSelection` receives `rect.y` in WORLD coords (because `getRelativePointerPosition` on Stage).
-            // So `rect.y` IS absolute world y.
-
             const newPatch = {
                 id: Date.now().toString(),
                 page: pendingSelection.pageNum, // Keep track of origin page
@@ -700,8 +805,31 @@ export default function CanvasPdfEditor() {
 
             setPatches(prev => [...prev, newPatch]);
             setPendingSelection(null);
+
+            // Dispatch credits updated event
+            dispatchCreditsUpdated();
         } catch (e) {
-            alert(e.message);
+            console.error("Generation failed:", e);
+
+            let errorMessage = e.message;
+
+            // Handle specific Firebase error codes
+            if (e.code === 'resource-exhausted') {
+                errorMessage = "Server busy (Quota Exceeded). Please try again later.";
+            } else if (e.code === 'internal') {
+                errorMessage = "Internal server error. " + (e.details?.message || e.message);
+            }
+
+            if (errorMessage.includes('Insufficient credits')) {
+                if (userIsAdmin) {
+                    showToast('Insufficient credits. Please add credits using the admin panel.', 'error');
+                    setShowAdminPanel(true);
+                } else {
+                    showToast('Insufficient credits. Please contact the administrator.', 'error');
+                }
+            } else {
+                showToast(errorMessage, 'error');
+            }
         } finally {
             setIsGenerating(false);
         }
@@ -803,56 +931,60 @@ export default function CanvasPdfEditor() {
             URL.revokeObjectURL(url);
         } catch (error) {
             console.error('Export error:', error);
-            alert('Failed to export PDF: ' + error.message);
+            showToast('Failed to export PDF: ' + error.message, 'error');
         }
     };
 
     // Center view function
     const centerView = useCallback(() => {
         if (!pageCanvases[currentPage] || !stageRef.current) return;
-        
+
         const canvas = pageCanvases[currentPage];
         const containerWidth = stageSize.width;
         const containerHeight = stageSize.height;
-        
+
+        // Calculate logical dimensions (Visual size)
+        const logicalWidth = canvas.width / pdfScale;
+        const logicalHeight = canvas.height / pdfScale;
+
         // Calculate scale to fit the page in viewport with some padding
-        const scaleX = (containerWidth * 0.9) / canvas.width;
-        const scaleY = (containerHeight * 0.9) / canvas.height;
+        const scaleX = (containerWidth * 0.9) / logicalWidth;
+        const scaleY = (containerHeight * 0.9) / logicalHeight;
         const fitScale = Math.min(scaleX, scaleY, 1); // Don't scale up beyond 100%
-        
+
         // Center position
-        const x = (containerWidth - canvas.width * fitScale) / 2;
-        const y = (containerHeight - canvas.height * fitScale) / 2;
-        
+        const x = (containerWidth - logicalWidth * fitScale) / 2;
+        const y = (containerHeight - logicalHeight * fitScale) / 2;
+
         // Smooth transition
         const stage = stageRef.current;
         const startScale = stage.scaleX();
         const startPos = stage.position();
         const duration = 300; // ms
         const startTime = Date.now();
-        
+
         const animate = () => {
             const elapsed = Date.now() - startTime;
             const progress = Math.min(elapsed / duration, 1);
-            
+
             // Easing function (ease-out)
             const eased = 1 - Math.pow(1 - progress, 3);
-            
+
             const currentScale = startScale + (fitScale - startScale) * eased;
             const currentX = startPos.x + (x - startPos.x) * eased;
             const currentY = startPos.y + (y - startPos.y) * eased;
-            
+
             stage.scale({ x: currentScale, y: currentScale });
             stage.position({ x: currentX, y: currentY });
             stage.batchDraw();
-            
+
             if (progress < 1) {
                 requestAnimationFrame(animate);
             } else {
                 setStage({ scale: fitScale, x, y });
             }
         };
-        
+
         animate();
     }, [currentPage, pageCanvases, stageSize]);
 
@@ -875,6 +1007,8 @@ export default function CanvasPdfEditor() {
                 image={pageCanvases[currentPage]}
                 x={0}
                 y={0}
+                scaleX={1 / pdfScale}
+                scaleY={1 / pdfScale}
                 listening={false} // Optimization: Don't catch mouse events on the background
                 perfectDrawEnabled={false} // Performance boost
                 shadowColor="black"
@@ -882,8 +1016,8 @@ export default function CanvasPdfEditor() {
                 shadowOpacity={0.3}
             />
         );
-    }, [pageCanvases, currentPage, stageSize]);
-    
+    }, [pageCanvases, currentPage, stageSize, pdfScale]);
+
     // Toggle zoom mode
     const toggleZoomMode = useCallback(() => {
         setTool(prevTool => prevTool === 'zoom' ? 'hand' : 'zoom');
@@ -909,16 +1043,16 @@ export default function CanvasPdfEditor() {
                             <Scan size={18} />
                         </button>
                     </div>
-                    
+
                     <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
-                        <button 
+                        <button
                             onClick={toggleZoomMode}
                             className={`p-2 rounded ${tool === 'zoom' ? 'bg-yellow-600 hover:bg-yellow-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
                             title="Zoom Mode (Click & Drag Up/Down)"
                         >
                             <ZoomIn size={18} />
                         </button>
-                        <button 
+                        <button
                             onClick={() => setTool(tool === 'hand' ? 'select' : 'hand')}
                             className={`p-2 rounded ${tool === 'hand' ? 'bg-green-600 hover:bg-green-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
                             title="Pan Mode (Default)"
@@ -932,12 +1066,51 @@ export default function CanvasPdfEditor() {
                             <span className="text-xs text-neutral-400 font-mono bg-neutral-800 px-2 py-1 rounded">
                                 {Math.round(stage.scale * 100)}%
                             </span>
-                            <button 
+                            <button
                                 onClick={centerView}
                                 className="p-2 bg-neutral-800 rounded-lg hover:bg-neutral-700 transition-colors"
                                 title="Center view"
                             >
                                 <Maximize2 size={18} />
+                            </button>
+                        </div>
+                    )}
+
+                    {/* User Info & Credits Display */}
+                    {user && (
+                        <div className="flex items-center gap-3">
+                            {/* Credits Display - only show admin panel option to admins */}
+                            <CreditsDisplay
+                                onBuyCredits={() => {
+                                    if (userIsAdmin) {
+                                        setShowAdminPanel(true);
+                                    } else {
+                                        showToast('Please contact the administrator to purchase more credits.', 'info');
+                                    }
+                                }}
+                                showAdminButton={userIsAdmin}
+                            />
+
+                            {/* User Info */}
+                            <div className="flex items-center gap-2 px-3 py-2 bg-white/5 rounded-lg border border-white/10">
+                                <User className="w-4 h-4 text-neutral-400" />
+                                <span className="text-sm text-neutral-300 max-w-32 truncate">
+                                    {user.email}
+                                </span>
+                                {userIsAdmin && (
+                                    <span className="text-xs bg-indigo-500 text-white px-2 py-1 rounded-full">
+                                        Admin
+                                    </span>
+                                )}
+                            </div>
+
+                            {/* Logout Button */}
+                            <button
+                                onClick={logout}
+                                className="p-2 bg-red-600 hover:bg-red-500 rounded-lg transition-colors"
+                                title="Logout"
+                            >
+                                <LogOut className="w-4 h-4" />
                             </button>
                         </div>
                     )}
@@ -1013,12 +1186,12 @@ export default function CanvasPdfEditor() {
                             /* Collapsed State */
                             <>
                                 {/* Edge hover area for expand */}
-                                <div 
+                                <div
                                     className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-indigo-600/20 cursor-pointer transition-colors z-10"
                                     onClick={() => setShowThumbnails(true)}
                                     title="Click to expand sidebar"
                                 />
-                                
+
                                 <div className="p-2 border-b border-white/10 flex items-center justify-center flex-shrink-0">
                                     <button
                                         onClick={() => setShowThumbnails(true)}
@@ -1034,11 +1207,10 @@ export default function CanvasPdfEditor() {
                                             <button
                                                 key={pageNum}
                                                 onClick={() => setCurrentPage(pageNum)}
-                                                className={`w-6 h-6 text-xs rounded transition-colors flex-shrink-0 ${
-                                                    pageNum === currentPage 
-                                                        ? 'bg-indigo-600 text-white' 
-                                                        : 'bg-white/10 text-neutral-400 hover:bg-white/20 hover:text-white'
-                                                }`}
+                                                className={`w-6 h-6 text-xs rounded transition-colors flex-shrink-0 ${pageNum === currentPage
+                                                    ? 'bg-indigo-600 text-white'
+                                                    : 'bg-white/10 text-neutral-400 hover:bg-white/20 hover:text-white'
+                                                    }`}
                                                 title={`Page ${pageNum}`}
                                             >
                                                 {pageNum}
@@ -1066,14 +1238,32 @@ export default function CanvasPdfEditor() {
                             onMouseDown={handleMouseDown}
                             onMouseMove={handleMouseMove}
                             onMouseUp={handleMouseUp}
+                            onDragMove={(e) => {
+                                if (tool === 'hand') {
+                                    setStage({
+                                        scale: stage.scale,
+                                        x: e.target.x(),
+                                        y: e.target.y(),
+                                    });
+                                }
+                            }}
+                            onDragEnd={(e) => {
+                                if (tool === 'hand') {
+                                    setStage({
+                                        scale: stage.scale,
+                                        x: e.target.x(),
+                                        y: e.target.y(),
+                                    });
+                                }
+                            }}
                             ref={stageRef}
                             className="bg-[#0f0f0f]"
-                            style={{ 
-                                cursor: isPanning ? 'grabbing' : 
-                                       isZoomDragging ? 'ns-resize' :
-                                       (isSpacePressed || tool === 'hand') ? 'grab' : 
-                                       tool === 'area-select' ? 'crosshair' :
-                                       tool === 'zoom' ? 'zoom-in' : 'default'
+                            style={{
+                                cursor: isPanning ? 'grabbing' :
+                                    isZoomDragging ? 'ns-resize' :
+                                        (isSpacePressed || tool === 'hand') ? 'grab' :
+                                            tool === 'area-select' ? 'crosshair' :
+                                                tool === 'zoom' ? 'zoom-in' : 'default'
                             }}
                             onContextMenu={(e) => {
                                 if (tool === 'zoom') {
@@ -1081,57 +1271,57 @@ export default function CanvasPdfEditor() {
                                 }
                             }}
                         >
-                    <Layer>
-                        {/* PDF Page - Single Page View */}
-                        {backgroundPDF}
+                            <Layer>
+                                {/* PDF Page - Single Page View */}
+                                {backgroundPDF}
 
-                        {/* Patches - Only for current page */}
-                        {patches
-                            .filter(p => p.page === currentPage)
-                            .map((patch) => (
-                                <URLImage
-                                    key={patch.id}
-                                    patch={patch}
-                                    isSelected={patch.id === selectedId}
-                                    onSelect={() => setSelectedId(patch.id)}
-                                    onChange={(newAttrs) => {
-                                        setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...newAttrs } : p));
-                                    }}
-                                />
-                            ))}
+                                {/* Patches - Only for current page */}
+                                {patches
+                                    .filter(p => p.page === currentPage)
+                                    .map((patch) => (
+                                        <URLImage
+                                            key={patch.id}
+                                            patch={patch}
+                                            isSelected={patch.id === selectedId}
+                                            onSelect={() => setSelectedId(patch.id)}
+                                            onChange={(newAttrs) => {
+                                                setPatches(ps => ps.map(p => p.id === patch.id ? { ...p, ...newAttrs } : p));
+                                            }}
+                                        />
+                                    ))}
 
-                        {/* Selection Rect */}
-                        {selectionRect && (
-                            <Rect
-                                x={selectionRect.x}
-                                y={selectionRect.y}
-                                width={selectionRect.width}
-                                height={selectionRect.height}
-                                stroke="#6366f1"
-                                strokeWidth={2}
-                                fill="rgba(99, 102, 241, 0.2)"
-                            />
-                        )}
+                                {/* Selection Rect */}
+                                {selectionRect && (
+                                    <Rect
+                                        x={selectionRect.x}
+                                        y={selectionRect.y}
+                                        width={selectionRect.width}
+                                        height={selectionRect.height}
+                                        stroke="#6366f1"
+                                        strokeWidth={2}
+                                        fill="rgba(99, 102, 241, 0.2)"
+                                    />
+                                )}
 
-                            <Transformer ref={transformerRef} />
-                        </Layer>
-                    </Stage>
+                                <Transformer ref={transformerRef} />
+                            </Layer>
+                        </Stage>
                     </div>
 
                     {/* Properties Panel Sidebar */}
-                {selectedId && patches.find(p => p.id === selectedId) && (
-                    <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
-                        <PropertiesPanel
-                            patch={patches.find(p => p.id === selectedId)}
-                            stageRef={stageRef}
-                            onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
-                            onDelete={() => {
-                                setPatches(ps => ps.filter(p => p.id !== selectedId));
-                                setSelectedId(null);
-                            }}
-                        />
-                    </div>
-                )}
+                    {selectedId && patches.find(p => p.id === selectedId) && (
+                        <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
+                            <PropertiesPanel
+                                patch={patches.find(p => p.id === selectedId)}
+                                stageRef={stageRef}
+                                onUpdate={(upd) => setPatches(ps => ps.map(p => p.id === selectedId ? { ...p, ...upd } : p))}
+                                onDelete={() => {
+                                    setPatches(ps => ps.filter(p => p.id !== selectedId));
+                                    setSelectedId(null);
+                                }}
+                            />
+                        </div>
+                    )}
 
                 </div>
 
@@ -1141,7 +1331,7 @@ export default function CanvasPdfEditor() {
             <div className="fixed top-0 left-[200vw] pointer-events-none opacity-0">
                 <Document file={file} onLoadSuccess={({ numPages }) => setNumPages(numPages)}>
                     {Array.from(new Array(numPages), (_, i) => i + 1).map((pageNum) => (
-                        <Page key={pageNum} pageNumber={pageNum} scale={2}
+                        <Page key={pageNum} pageNumber={pageNum} scale={pdfScale}
                             renderTextLayer={false} renderAnnotationLayer={false}
                             canvasRef={(canvas) => {
                                 if (canvas) {
@@ -1159,6 +1349,67 @@ export default function CanvasPdfEditor() {
             {pendingSelection && (
                 <PromptPopup onSubmit={handleGenerate} onCancel={() => setPendingSelection(null)} isGenerating={isGenerating} imageData={pendingSelection.imageData} />
             )}
+
+            {/* Admin Panel */}
+            {userIsAdmin && (
+                <AdminPanel onClose={() => setShowAdminPanel(false)} />
+            )}
+
+            {/* Transaction History Modal */}
+            {showHistory && (
+                <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+                    <div className="bg-neutral-900 border border-white/10 rounded-2xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl">
+                        <div className="p-6 border-b border-white/10 flex items-center justify-between">
+                            <h3 className="text-xl font-bold text-white">Transaction History</h3>
+                            <button onClick={() => setShowHistory(false)} className="p-2 hover:bg-white/10 rounded-lg">
+                                <X className="w-6 h-6 text-white" />
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-6">
+                            {loadingHistory ? (
+                                <div className="text-center py-12">
+                                    <div className="w-8 h-8 border-2 border-white/20 border-t-indigo-500 rounded-full animate-spin mx-auto mb-4"></div>
+                                    <p className="text-neutral-400">Loading history...</p>
+                                </div>
+                            ) : historyTransactions.length > 0 ? (
+                                <div className="space-y-3">
+                                    {historyTransactions.map((tx) => (
+                                        <div key={tx.id} className={`p-4 rounded-xl border ${tx.reverted ? 'bg-red-500/5 border-red-500/20' : 'bg-white/5 border-white/5'} flex items-center justify-between`}>
+                                            <div>
+                                                <div className="flex items-center gap-2 mb-1">
+                                                    <span className={`text-sm font-bold uppercase tracking-wider px-2 py-0.5 rounded ${tx.type === 'usage' ? 'bg-blue-500/20 text-blue-400' :
+                                                        tx.type === 'refund' ? 'bg-green-500/20 text-green-400' :
+                                                            tx.type === 'reversal' ? 'bg-orange-500/20 text-orange-400' :
+                                                                'bg-neutral-500/20 text-neutral-400'
+                                                        }`}>
+                                                        {tx.type}
+                                                    </span>
+                                                    {tx.reverted && <span className="text-xs bg-red-500 text-white px-2 py-0.5 rounded">REVERTED</span>}
+                                                </div>
+                                                <p className="text-neutral-300 text-sm mb-1">{tx.description}</p>
+                                                <p className="text-xs text-neutral-500">
+                                                    {tx.createdAt?.seconds ? new Date(tx.createdAt.seconds * 1000).toLocaleString() : 'N/A'}
+                                                </p>
+                                            </div>
+                                            <div className="text-right">
+                                                <span className={`text-lg font-bold ${tx.type === 'usage' ? 'text-white' : 'text-green-400'
+                                                    }`}>
+                                                    {tx.type === 'usage' || tx.amount < 0 ? '-' : '+'}{Math.abs(tx.amount)}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-center py-12 text-neutral-500">
+                                    No transaction history found.
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
@@ -1167,13 +1418,13 @@ export default function CanvasPdfEditor() {
 // Side Components
 function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
     const [prompt, setPrompt] = useState('');
-    
+
     // Handle keyboard events specifically for the textarea
     const handleTextareaKeyDown = (e) => {
         // Always allow default behavior for textarea
         e.stopPropagation();
     };
-    
+
     return (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-4" onClick={(e) => e.stopPropagation()}>
             <div className="bg-neutral-900 border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
@@ -1181,13 +1432,13 @@ function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
                     <img src={imageData} className="max-h-full rounded shadow-lg" alt="Capture" />
                 </div>
                 <div className="p-6">
-                    <textarea 
-                        value={prompt} 
-                        onChange={e => setPrompt(e.target.value)} 
+                    <textarea
+                        value={prompt}
+                        onChange={e => setPrompt(e.target.value)}
                         onKeyDown={handleTextareaKeyDown}
                         placeholder="Describe what you want to generate..."
-                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm" 
-                        autoFocus 
+                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm"
+                        autoFocus
                     />
                     <div className="flex gap-4">
                         <button onClick={onCancel} className="flex-1 py-2.5 bg-white/5 rounded-xl hover:bg-white/10 text-sm font-medium">Cancel</button>
@@ -1232,10 +1483,10 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
         }
 
         if (!stageRef.current) return;
-        
+
         const stage = stageRef.current;
         const node = stage.findOne(`.patch-${patch.id}`);
-        
+
         if (node) {
             // Update the Konva node directly (Instant visual feedback)
             if (effect === 'opacity') node.opacity(val);
@@ -1243,7 +1494,7 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
             if (effect === 'contrast') node.contrast((val - 100) / 100);
             if (effect === 'blur') node.blurRadius(val);
             if (effect === 'noise') node.noise(val);
-            
+
             // Request a redraw of the layer only
             node.getLayer().batchDraw();
         }
@@ -1283,11 +1534,11 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
 
             <Row label="Opacity">
                 <div className="flex items-center gap-3">
-                    <input 
-                        type="range" 
-                        min="0" 
-                        max="1" 
-                        step="0.01" 
+                    <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.01"
                         defaultValue={patch.opacity ?? 1}
                         onMouseDown={() => isDraggingRef.current = true}
                         onMouseUp={() => {
@@ -1310,7 +1561,7 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
                             background: `linear-gradient(to right, #6366f1 0%, #6366f1 ${opacityPercent}%, #404040 ${opacityPercent}%, #404040 100%)`
                         }}
                     />
-                    <span 
+                    <span
                         ref={el => displayRefs.current.opacity = el}
                         className="w-8 text-right text-xs text-neutral-400"
                     >
@@ -1343,7 +1594,7 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
                                         {effect === 'noise' ? val.toFixed(2) : Math.round(val)}
                                     </span>
                                 </div>
-                                <input 
+                                <input
                                     type="range"
                                     min={min}
                                     max={max}

@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Users collection rules
+    match /users/{userId} {
+      // Allow users to read their own document
+      allow read: if request.auth != null && request.auth.uid == userId;
+      
+      // Allow users to create their own document (needed for signup)
+      allow create: if false; // SECURE: Only backend triggers can create users
+      
+      // Allow users to update their own document, but NOT the credits or role fields
+      // (Credits and Role should only be modified by the server/admin)
+      allow update: if request.auth != null && request.auth.uid == userId
+                    && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['credits', 'role']);
+    }
+    
+    // Transactions collection rules
+    match /transactions/{transactionId} {
+      // Allow users to read their own transactions
+      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
+      
+      // No one can write to transactions from client (server-side only)
+      allow write: if false;
+    }
+  }
+}

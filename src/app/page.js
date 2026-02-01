@@ -6,6 +6,8 @@ import { signInWithPopup, signOut } from "firebase/auth";
 import Image from "next/image";
 import dynamic from "next/dynamic";
 
+import AdminDashboard from "@/components/AdminDashboard";
+
 const PdfViewer = dynamic(() => import("@/components/PdfViewer"), {
   ssr: false,
   loading: () => (
@@ -48,8 +50,13 @@ export default function Home() {
     );
   }
 
-  // If user is logged in, show full-screen PdfViewer
+  // If user is logged in, check role
   if (user) {
+    // Admins see the dashboard
+    if (user.role === 'admin') {
+      return <AdminDashboard />;
+    }
+    // Regular users see the PDF tool
     return <PdfViewer />;
   }
 
