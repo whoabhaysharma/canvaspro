@@ -362,16 +362,34 @@ export default function CanvasPdfEditor() {
     useEffect(() => {
         const handleKeyDown = (e) => {
             if (e.code === 'Space' && !e.repeat) {
-                e.preventDefault();
-                setIsSpacePressed(true);
+                // Only prevent default if not typing in an input field
+                const isInputField = e.target.tagName === 'INPUT' || 
+                                   e.target.tagName === 'TEXTAREA' || 
+                                   e.target.contentEditable === 'true' ||
+                                   e.target.isContentEditable ||
+                                   e.target.closest('textarea') ||
+                                   e.target.closest('input');
+                if (!isInputField) {
+                    e.preventDefault();
+                    setIsSpacePressed(true);
+                }
             }
         };
         
         const handleKeyUp = (e) => {
             if (e.code === 'Space') {
-                e.preventDefault();
-                setIsSpacePressed(false);
-                setIsPanning(false);
+                // Only handle space key up if it's not in an input field
+                const isInputField = e.target.tagName === 'INPUT' || 
+                                   e.target.tagName === 'TEXTAREA' || 
+                                   e.target.contentEditable === 'true' ||
+                                   e.target.isContentEditable ||
+                                   e.target.closest('textarea') ||
+                                   e.target.closest('input');
+                if (!isInputField) {
+                    e.preventDefault();
+                    setIsSpacePressed(false);
+                    setIsPanning(false);
+                }
             }
         };
         
@@ -1149,6 +1167,13 @@ export default function CanvasPdfEditor() {
 // Side Components
 function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
     const [prompt, setPrompt] = useState('');
+    
+    // Handle keyboard events specifically for the textarea
+    const handleTextareaKeyDown = (e) => {
+        // Always allow default behavior for textarea
+        e.stopPropagation();
+    };
+    
     return (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-4" onClick={(e) => e.stopPropagation()}>
             <div className="bg-neutral-900 border border-white/10 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
@@ -1156,8 +1181,14 @@ function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
                     <img src={imageData} className="max-h-full rounded shadow-lg" alt="Capture" />
                 </div>
                 <div className="p-6">
-                    <textarea value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Describe what you want to generate..."
-                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm" autoFocus />
+                    <textarea 
+                        value={prompt} 
+                        onChange={e => setPrompt(e.target.value)} 
+                        onKeyDown={handleTextareaKeyDown}
+                        placeholder="Describe what you want to generate..."
+                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm" 
+                        autoFocus 
+                    />
                     <div className="flex gap-4">
                         <button onClick={onCancel} className="flex-1 py-2.5 bg-white/5 rounded-xl hover:bg-white/10 text-sm font-medium">Cancel</button>
                         <button onClick={() => onSubmit(prompt)} disabled={!prompt || isGenerating}
