@@ -1,125 +1,191 @@
 "use client";
 
 import { useAuth } from "@/hooks/useAuth";
-import { auth, googleProvider } from "@/lib/firebase";
-import { signInWithPopup, signOut } from "firebase/auth";
-import Image from "next/image";
-import dynamic from "next/dynamic";
-
-import AdminDashboard from "@/components/AdminDashboard";
-
-const PdfViewer = dynamic(() => import("@/components/PdfViewer"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex items-center justify-center p-8">
-      <div className="animate-spin h-6 w-6 border-2 border-white border-t-transparent rounded-full mr-2"></div>
-      Loading PDF Tools...
-    </div>
-  ),
-});
+import { useRouter } from "next/navigation";
+import { Move, Wand2, Layers, Check, ArrowRight, Expand } from "lucide-react";
+import { useEffect } from 'react';
 
 export default function Home() {
   const { user, loading } = useAuth();
+  const router = useRouter();
 
-  const handleSignIn = async () => {
-    if (!auth) {
-      alert("Firebase configuration is missing! Please check your environment variables.");
-      return;
+  // Redirect authenticated users to /app
+  useEffect(() => {
+    if (!loading && user) {
+      router.push('/app');
     }
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      console.error("Error signing in", error);
-    }
-  };
+  }, [user, loading, router]);
 
-  const handleSignOut = async () => {
-    if (!auth) return;
-    try {
-      await signOut(auth);
-    } catch (error) {
-      console.error("Error signing out", error);
+  const handleGetStarted = () => {
+    if (user) {
+      router.push('/app');
+    } else {
+      router.push('/login');
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex h-screen w-full items-center justify-center bg-black text-white">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-t-transparent border-white"></div>
-      </div>
-    );
-  }
-
-  // If user is logged in, check role
-  if (user) {
-    // Admins see the dashboard
-    if (user.role === 'admin') {
-      return <AdminDashboard />;
-    }
-    // Regular users see the PDF tool
-    return <PdfViewer />;
-  }
-
-  // Otherwise show login page
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-[#0a0a0a] bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(120,119,198,0.3),rgba(255,255,255,0))] p-4 text-white font-sans selection:bg-purple-500/30">
-      <div className="relative group w-full max-w-5xl rounded-3xl border border-white/10 bg-neutral-900/50 p-8 shadow-2xl backdrop-blur-xl transition-all sm:p-12">
-        {/* Decorative elements */}
-        <div className="absolute -left-16 -top-16 h-32 w-32 rounded-full bg-purple-500/20 blur-3xl transition-all group-hover:bg-purple-500/30"></div>
-        <div className="absolute -bottom-16 -right-16 h-32 w-32 rounded-full bg-blue-500/20 blur-3xl transition-all group-hover:bg-blue-500/30"></div>
+    <div className="min-h-screen bg-black text-white overflow-x-hidden selection:bg-white/30">
 
-        <div className="relative z-10 flex flex-col items-center text-center">
-          <div className="space-y-8 max-w-md mx-auto">
-            <div className="space-y-2">
-              <h1 className="text-3xl font-bold tracking-tighter bg-gradient-to-b from-white to-white/60 bg-clip-text text-transparent sm:text-4xl">
-                Vakeel
-              </h1>
-              <p className="text-neutral-400">
-                Your premium AI legal assistant.
-              </p>
-              {!auth && (
-                <p className="text-red-400 text-xs mt-2 bg-red-900/20 py-1 px-2 rounded">
-                  Configuration Missing: Please Check Console
-                </p>
-              )}
-            </div>
-
+      {/* Navbar */}
+      <nav className="fixed top-0 left-0 right-0 z-50 border-b border-white/5 bg-black/50 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Expand className="h-6 w-6 text-white" />
+            <span className="font-bold text-lg tracking-tight">Canvas Pro</span>
+          </div>
+          <div className="flex items-center gap-6">
+            <a href="#features" className="text-sm text-neutral-400 hover:text-white transition-colors hidden sm:block">Features</a>
+            <a href="#pricing" className="text-sm text-neutral-400 hover:text-white transition-colors hidden sm:block">Pricing</a>
             <button
-              onClick={handleSignIn}
-              className="group relative w-full overflow-hidden rounded-xl bg-white px-4 py-3.5 text-sm font-semibold text-black shadow-[0_0_20px_rgba(255,255,255,0.1)] transition-all hover:bg-neutral-200 hover:shadow-[0_0_25px_rgba(255,255,255,0.2)] focus:outline-none focus:ring-2 focus:ring-white/50 focus:ring-offset-2 focus:ring-offset-black"
+              onClick={handleGetStarted}
+              className="px-4 py-2 bg-white text-black text-sm font-semibold rounded-lg hover:bg-neutral-200 transition-colors"
             >
-              <div className="relative z-10 flex items-center justify-center gap-3">
-                <svg className="h-5 w-5" viewBox="0 0 24 24">
-                  <path
-                    fill="currentColor"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.24.81-.6z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                  />
-                </svg>
-                <span>Continue with Google</span>
-              </div>
+              {user ? "Go to App" : "Sign In"}
             </button>
-
-            <p className="text-xs text-neutral-500">
-              By clicking continue, you agree to our{" "}
-              <a href="#" className="underline hover:text-neutral-400">Terms of Service</a>{" "}
-              and{" "}
-              <a href="#" className="underline hover:text-neutral-400">Privacy Policy</a>.
-            </p>
           </div>
         </div>
+      </nav>
+
+      {/* Hero Section */}
+      <section className="relative pt-32 pb-20 sm:pt-40 sm:pb-32 px-6">
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-neutral-800/20 via-black to-black pointer-events-none"></div>
+        <div className="max-w-4xl mx-auto text-center relative z-10">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/10 bg-white/5 text-xs font-medium text-neutral-300 mb-8">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-white"></span>
+            </span>
+            New: AI Image Generation
+          </div>
+          <h1 className="text-5xl sm:text-7xl font-bold tracking-tight mb-6 bg-gradient-to-b from-white to-neutral-500 bg-clip-text text-transparent">
+            Reimagine Documents <br /> with Canvas Pro
+          </h1>
+          <p className="text-lg sm:text-xl text-neutral-400 mb-10 max-w-2xl mx-auto leading-relaxed">
+            The intelligent PDF editor that feels like an infinite canvas. Drag, drop, organize, and use generative AI to transform your documents.
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+            <button
+              onClick={handleGetStarted}
+              className="h-12 px-8 rounded-xl bg-white hover:bg-neutral-200 text-black font-semibold flex items-center gap-2 transition-all shadow-[0_0_20px_rgba(255,255,255,0.1)] hover:shadow-[0_0_30px_rgba(255,255,255,0.2)]"
+            >
+              Get Started Free <ArrowRight className="w-4 h-4" />
+            </button>
+            <button
+              onClick={handleGetStarted}
+              className="h-12 px-8 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-white font-semibold transition-all backdrop-blur-sm"
+            >
+              View Demo
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Features Grid */}
+      <section id="features" className="py-20 px-6 border-t border-white/5 bg-neutral-900/20">
+        <div className="max-w-7xl mx-auto">
+          <div className="grid md:grid-cols-3 gap-6">
+            <FeatureCard
+              icon={<Move className="w-6 h-6 text-white" />}
+              title="Intelligent Canvas"
+              description="Break free from linear scrolling. Pan, zoom, and navigate your PDFs on an infinite 2D plane designed for productivity."
+            />
+            <FeatureCard
+              icon={<Wand2 className="w-6 h-6 text-white" />}
+              title="Generative AI Integration"
+              description="Select any area of your document and use AI to regenerate, edit, or enhance images instantly ensuring high-res output."
+            />
+            <FeatureCard
+              icon={<Layers className="w-6 h-6 text-white" />}
+              title="Smart Organization"
+              description="Drag and drop pages to reorder seamlessly. Visual thumbnail management makes restructuring complex documents effortless."
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Pricing Section */}
+      <section id="pricing" className="py-24 px-6 relative">
+        <div className="max-w-7xl mx-auto">
+          <div className="text-center mb-16">
+            <h2 className="text-3xl sm:text-4xl font-bold mb-4">Simple, Transparent Pricing</h2>
+            <p className="text-neutral-400">Choose the perfect plan for your creative needs.</p>
+          </div>
+
+          <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto">
+            <PricingCard
+              tier="Starter"
+              price="₹499"
+              credits="100 Credits"
+              features={['20 High-Res Generations', 'Priority Support']}
+            />
+            <PricingCard
+              tier="Pro"
+              price="₹1,999"
+              credits="500 Credits"
+              features={['100 High-Res Generations', 'Priority Support', 'Bulk Discount']}
+              popular
+            />
+            <PricingCard
+              tier="Business"
+              price="₹3,499"
+              credits="1000 Credits"
+              features={['200 High-Res Generations', 'Priority Support', 'Best Value']}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Footer */}
+      <footer className="py-12 px-6 border-t border-white/5 text-center text-sm text-neutral-500">
+        <div className="flex items-center justify-center gap-2 mb-4 opacity-50">
+          <Expand className="h-4 w-4 text-white" />
+          <span className="font-semibold text-white">Canvas Pro</span>
+        </div>
+        <p>&copy; {new Date().getFullYear()} Canvas Pro. All rights reserved.</p>
+      </footer>
+    </div>
+  );
+}
+
+function FeatureCard({ icon, title, description }) {
+  return (
+    <div className="p-8 rounded-2xl border border-white/5 bg-white/[0.02] hover:bg-white/[0.05] transition-colors">
+      <div className="h-12 w-12 rounded-xl bg-white/5 flex items-center justify-center mb-6">
+        {icon}
       </div>
-    </main>
+      <h3 className="text-xl font-bold mb-3">{title}</h3>
+      <p className="text-neutral-400 leading-relaxed">{description}</p>
+    </div>
+  );
+}
+
+function PricingCard({ tier, price, credits, features, popular }) {
+  return (
+    <div className={`p-8 rounded-3xl border ${popular ? 'border-white bg-white/10' : 'border-white/10 bg-neutral-900/50'} relative flex flex-col`}>
+      {popular && (
+        <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white text-black text-[10px] font-bold px-3 py-1 rounded-full tracking-wide">
+          MOST POPULAR
+        </span>
+      )}
+      <div className="mb-2 text-sm font-medium text-neutral-400">{tier}</div>
+      <div className="text-4xl font-bold mb-2">{price}</div>
+      <div className="text-neutral-400 text-sm mb-6">{credits}</div>
+
+      <div className="space-y-4 mb-8 flex-1">
+        {features.map((feature, i) => (
+          <div key={i} className="flex items-center gap-3 text-sm text-neutral-300">
+            <div className="h-5 w-5 rounded-full bg-white/10 flex items-center justify-center flex-shrink-0">
+              <Check className="w-3 h-3 text-white" />
+            </div>
+            {feature}
+          </div>
+        ))}
+      </div>
+
+      <button className={`w-full py-3 rounded-xl font-semibold text-sm transition-all ${popular ? 'bg-white hover:bg-neutral-200 text-black' : 'bg-white/10 text-white hover:bg-white/20'}`}>
+        Get Started
+      </button>
+    </div>
   );
 }

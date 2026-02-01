@@ -5,7 +5,7 @@ import { Document, Page, pdfjs } from "react-pdf";
 import { Stage, Layer, Image as KonvaImage, Transformer, Rect } from 'react-konva';
 import Konva from 'konva';
 import useImage from 'use-image';
-import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download, Maximize2, ChevronLeft, ChevronRight, Move, CreditCard, LogOut, User, History as HistoryIcon, X } from "lucide-react";
+import { ZoomIn, ZoomOut, Scan, Upload, Loader2, Send, Hand, MousePointer2, Download, Maximize2, ChevronLeft, ChevronRight, Move, CreditCard, LogOut, User, History as HistoryIcon, X, Expand } from "lucide-react";
 import { httpsCallable } from "firebase/functions";
 import { functions, db } from "@/lib/firebase";
 import { collection, query, where, orderBy, getDocs } from "firebase/firestore";
@@ -16,6 +16,7 @@ import { CSS } from '@dnd-kit/utilities';
 import CreditsDisplay, { dispatchCreditsUpdated } from './CreditsDisplay';
 import AdminPanel from './AdminPanel';
 import TransactionHistoryModal from './TransactionHistoryModal';
+import PricingModal from './PricingModal';
 import { usePayment } from '@/hooks/usePayment';
 import { useAuth } from '@/hooks/useAuth';
 import { isAdmin, ensureUserDocument } from '@/lib/payment';
@@ -51,7 +52,7 @@ function CompactThumbnail({ pageNum, canvas, isActive, onClick }) {
         <div
             ref={setNodeRef}
             style={style}
-            className={`relative rounded border transition-all group $${isActive ? 'border-indigo-500 bg-indigo-500/10' : 'border-white/10 hover:border-white/20 hover:bg-white/5'
+            className={`relative rounded border transition-all group ${isActive ? 'border-white bg-white/10' : 'border-white/10 hover:border-white/20 hover:bg-white/5'
                 }`}
         >
             {/* Drag handle area - left side with grip dots */}
@@ -118,7 +119,7 @@ function SortableThumbnail({ pageNum, canvas, isActive, onClick }) {
             {...attributes}
             {...listeners}
             onClick={onClick}
-            className={`relative cursor-pointer rounded border-2 transition-all ${isActive ? 'border-indigo-500 shadow-lg' : 'border-white/20 hover:border-white/40'
+            className={`relative cursor-pointer rounded border-2 transition-all ${isActive ? 'border-white shadow-lg' : 'border-white/20 hover:border-white/40'
                 }`}
         >
             <canvas
@@ -235,18 +236,18 @@ export default function CanvasPdfEditor() {
                     height: 16px;
                     width: 16px;
                     border-radius: 50%;
-                    background: #6366f1;
+                    background: #ffffff;
                     cursor: pointer;
                     box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-                    border: 2px solid #ffffff;
+                    border: 2px solid #525252;
                     transition: background-color 0.2s ease;
                 }
                 .slider-thumb::-webkit-slider-thumb:hover {
-                    background: #5856eb;
+                    background: #f5f5f5;
                     transform: scale(1.1);
                 }
                 .slider-thumb::-webkit-slider-thumb:active {
-                    background: #4f46e5;
+                    background: #e5e5e5;
                     transform: scale(1.05);
                 }
                 .slider-thumb::-moz-range-thumb {
@@ -254,16 +255,16 @@ export default function CanvasPdfEditor() {
                     height: 16px;
                     width: 16px;
                     border-radius: 50%;
-                    background: #6366f1;
+                    background: #ffffff;
                     cursor: pointer;
-                    border: 2px solid #ffffff;
+                    border: 2px solid #525252;
                     box-shadow: 0 2px 4px rgba(0,0,0,0.2);
                 }
                 .slider-thumb::-moz-range-thumb:hover {
-                    background: #5856eb;
+                    background: #f5f5f5;
                 }
                 .slider-thumb::-moz-range-thumb:active {
-                    background: #4f46e5;
+                    background: #e5e5e5;
                 }
                 .slider-track::-webkit-slider-track {
                     appearance: none;
@@ -371,6 +372,7 @@ export default function CanvasPdfEditor() {
     // Payment and Credits
     const [showAdminPanel, setShowAdminPanel] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
+    const [showPricing, setShowPricing] = useState(false);
     const { user, logout } = useAuth();
     const { credits, loadCredits, useCredits, hasCredits } = usePayment();
 
@@ -410,7 +412,7 @@ export default function CanvasPdfEditor() {
             const sidebarWidth = numPages > 0 ? (showThumbnails ? 200 : 40) : 0;
             setStageSize({
                 width: window.innerWidth - sidebarWidth,
-                height: window.innerHeight - 64 // Toolbar height (64)
+                height: window.innerHeight - 56 // New Header height (56px)
             });
         };
         checkSize();
@@ -742,7 +744,7 @@ export default function CanvasPdfEditor() {
                 showToast('Even admins need credits! Please add some credits using the admin panel.', 'info');
                 setShowAdminPanel(true);
             } else {
-                showToast('Insufficient credits. Please contact the administrator.', 'error');
+                showToast('Insufficient credits. Please contact whoabhaysharma@gmail.com to purchase more.', 'error');
             }
             return;
         }
@@ -776,25 +778,38 @@ export default function CanvasPdfEditor() {
         } catch (e) {
             console.error("Generation failed:", e);
 
+            // Handle errors with clear messages
             let errorMessage = e.message;
 
-            // Handle specific Firebase error codes
+            // Prioritize the detailed message from the backend if available
+            if (e.details?.message) {
+                errorMessage = e.details.message;
+            }
+
+            // Map common Firebase error codes to user-friendly messages
             if (e.code === 'resource-exhausted') {
-                if (!e.message.includes('Insufficient credits')) {
+                if (!errorMessage.includes('Insufficient credits')) {
                     errorMessage = "Server busy (Quota Exceeded). Please try again later.";
                 }
             } else if (e.code === 'internal') {
-                errorMessage = "Internal server error. " + (e.details?.message || e.message);
+                // If it's an internal error but has a specific message, show it
+                if (!errorMessage || errorMessage === 'internal') {
+                    errorMessage = "Something went wrong on the server. Please try again.";
+                }
+            } else if (e.code === 'unavailable') {
+                errorMessage = "Network error. Please check your connection.";
             }
 
-            if (errorMessage.includes('Insufficient credits')) {
-                if (userIsAdmin) {
-                    showToast('Insufficient credits. Please add credits using the admin panel.', 'error');
-                    setShowAdminPanel(true);
-                } else {
-                    showToast('Insufficient credits. Please contact the administrator.', 'error');
-                }
+            // Specific handling for credit errors
+            if (errorMessage.toLowerCase().includes('insufficient credits')) {
+                const actionMsg = userIsAdmin
+                    ? 'Insufficient credits. Use the Admin Panel to add more.'
+                    : 'Insufficient credits. Please contact whoabhaysharma@gmail.com to add more.';
+
+                showToast(actionMsg, 'error');
+                if (userIsAdmin) setShowAdminPanel(true);
             } else {
+                // Show the actual error message for everything else
                 showToast(errorMessage, 'error');
             }
         } finally {
@@ -995,117 +1010,103 @@ export default function CanvasPdfEditor() {
     return (
         <div className="flex flex-col h-screen bg-[#0f0f0f] text-white overflow-hidden select-none">
             {/* TOOLBAR */}
-            <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 bg-[#1a1a1a] z-50">
+            {/* TOP HEADER */}
+            <div className="h-14 border-b border-white/5 flex items-center justify-between px-6 bg-[#1a1a1a]/95 backdrop-blur-md z-50 transition-all duration-300">
                 <div className="flex items-center gap-4">
-                    <h1 className="font-bold tracking-tighter text-xl">CANVAS<span className="text-indigo-500">PRO</span></h1>
-                    {file && <span className="text-xs text-neutral-500 font-mono">{file.name}</span>}
-                </div>
-                <div className="flex gap-2">
-                    <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
-                        <button onClick={() => setTool('select')} className={`p-2 rounded ${tool === 'select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Select Tool">
-                            <MousePointer2 size={18} />
-                        </button>
-                        <button onClick={() => setTool('hand')} className={`p-2 rounded ${tool === 'hand' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Pan Tool (Space)">
-                            <Hand size={18} />
-                        </button>
-                        <button onClick={() => setTool('area-select')} className={`p-2 rounded ${tool === 'area-select' ? 'bg-indigo-600' : 'hover:bg-white/5'}`} title="Area Select Tool">
-                            <Scan size={18} />
-                        </button>
+                    <div className="flex items-center gap-3">
+                        <div className="flex items-center justify-center h-8 w-8 rounded-lg bg-white/5 border border-white/10 shadow-inner">
+                            <Expand className="h-5 w-5 text-white" />
+                        </div>
+                        <span className="font-bold text-lg tracking-tight text-white">Canvas Pro</span>
                     </div>
-
-                    <div className="flex bg-neutral-800 rounded-lg p-1 gap-1">
-                        <button
-                            onClick={toggleZoomMode}
-                            className={`p-2 rounded ${tool === 'zoom' ? 'bg-yellow-600 hover:bg-yellow-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
-                            title="Zoom Mode (Click & Drag Up/Down)"
-                        >
-                            <ZoomIn size={18} />
-                        </button>
-                        <button
-                            onClick={() => setTool(tool === 'hand' ? 'select' : 'hand')}
-                            className={`p-2 rounded ${tool === 'hand' ? 'bg-green-600 hover:bg-green-700' : 'hover:bg-white/5'} hover:text-white text-neutral-300`}
-                            title="Pan Mode (Default)"
-                        >
-                            <Move size={18} />
-                        </button>
-                    </div>
-
                     {file && (
-                        <div className="flex items-center gap-3">
-                            <span className="text-xs text-neutral-400 font-mono bg-neutral-800 px-2 py-1 rounded">
-                                {Math.round(stage.scale * 100)}%
-                            </span>
-                            <button
-                                onClick={centerView}
-                                className="p-2 bg-neutral-800 rounded-lg hover:bg-neutral-700 transition-colors"
-                                title="Center view"
-                            >
-                                <Maximize2 size={18} />
-                            </button>
+                        <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/5">
+                            <span className="text-xs text-neutral-400 font-mono max-w-[200px] truncate">{file.name}</span>
+                        </div>
+                    )}
+                </div>
+
+                <div className="flex items-center gap-4">
+                    {file && (
+                        <div className="flex items-center gap-2 mr-2">
+                            <div className="flex items-center bg-black/20 rounded-lg p-1 border border-white/5">
+                                <span className="text-xs text-neutral-400 font-mono px-3 py-1 min-w-[50px] text-center">
+                                    {Math.round(stage.scale * 100)}%
+                                </span>
+                                <button
+                                    onClick={centerView}
+                                    className="p-1.5 hover:bg-white/10 rounded-md transition-colors text-neutral-400 hover:text-white"
+                                    title="Fit to Screen"
+                                >
+                                    <Maximize2 size={14} />
+                                </button>
+                            </div>
                         </div>
                     )}
 
                     {/* User Info & Credits Display */}
                     {user && (
                         <div className="flex items-center gap-3">
-                            {/* Credits Display - only show admin panel option to admins */}
+                            {/* Credits Display */}
                             <CreditsDisplay
                                 onBuyCredits={() => {
                                     if (userIsAdmin) {
                                         setShowAdminPanel(true);
                                     } else {
-                                        showToast('Please contact the administrator to purchase more credits.', 'info');
+                                        setShowPricing(true);
                                     }
                                 }}
-                                showAdminButton={userIsAdmin}
+                                showAdminButton={true}
                             />
 
-                            {/* History Button (User) */}
-                            {user && !userIsAdmin && (
-                                <button
-                                    onClick={() => setShowHistory(true)}
-                                    className="p-2 bg-white/5 hover:bg-white/10 rounded-lg border border-white/10 transition-colors text-neutral-400 hover:text-white"
-                                    title="View Transaction History"
-                                >
-                                    <HistoryIcon size={18} />
-                                </button>
-                            )}
+                            {/* User Profile Pill */}
+                            <div className="flex items-center gap-2 pl-1 pr-1 py-1 bg-white/5 rounded-full border border-white/5 hover:border-white/10 transition-colors">
+                                <div className="w-8 h-8 rounded-full bg-neutral-800 flex items-center justify-center text-xs font-bold text-white shadow-inner">
+                                    {user.email[0].toUpperCase()}
+                                </div>
 
-                            {/* User Info */}
-                            <div className="flex items-center gap-2 px-3 py-2 bg-white/5 rounded-lg border border-white/10">
-                                <User className="w-4 h-4 text-neutral-400" />
-                                <span className="text-sm text-neutral-300 max-w-32 truncate">
-                                    {user.email}
-                                </span>
                                 {userIsAdmin && (
-                                    <span className="text-xs bg-indigo-500 text-white px-2 py-1 rounded-full">
-                                        Admin
+                                    <span className="text-[10px] font-bold bg-white/10 text-neutral-300 px-2 py-0.5 rounded-full border border-indigo-500/20 mr-1">
+                                        ADMIN
                                     </span>
                                 )}
-                            </div>
 
-                            {/* Logout Button */}
-                            <button
-                                onClick={logout}
-                                className="p-2 bg-red-600 hover:bg-red-500 rounded-lg transition-colors"
-                                title="Logout"
-                            >
-                                <LogOut className="w-4 h-4" />
-                            </button>
+                                {/* History Button (User) */}
+                                {user && !userIsAdmin && (
+                                    <button
+                                        onClick={() => setShowHistory(true)}
+                                        className="p-1.5 hover:bg-white/10 rounded-full transition-colors text-neutral-400 hover:text-white mr-1"
+                                        title="View Transaction History"
+                                    >
+                                        <HistoryIcon size={16} />
+                                    </button>
+                                )}
+
+                                {/* Logout Button */}
+                                <button
+                                    onClick={logout}
+                                    className="p-1.5 hover:bg-red-500/20 rounded-full transition-colors text-neutral-400 hover:text-red-400 mr-0.5"
+                                    title="Logout"
+                                >
+                                    <LogOut size={16} />
+                                </button>
+                            </div>
                         </div>
                     )}
+
+                    <div className="h-6 w-px bg-white/10 mx-1"></div>
 
                     {file && patches.length > 0 && (
                         <button
                             onClick={exportPDF}
-                            className="bg-green-600 px-4 py-2 rounded-lg text-sm hover:bg-green-500 flex items-center gap-2"
+                            className="bg-white hover:bg-neutral-200 text-black px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-lg shadow-white/10 flex items-center gap-2"
                         >
-                            <Download size={16} /> Export PDF
+                            <Download size={16} /> Export
                         </button>
                     )}
 
                     {!file && (
-                        <label className="bg-indigo-600 px-4 py-2 rounded-lg text-sm cursor-pointer hover:bg-indigo-500 flex items-center gap-2">
+                        <label className="bg-white text-black px-4 py-2 rounded-lg text-sm font-bold cursor-pointer hover:bg-neutral-200 transition-colors flex items-center gap-2 shadow-lg shadow-white/10">
                             <Upload size={16} /> Upload PDF
                             <input type="file" className="hidden" accept="application/pdf" onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])} />
                         </label>
@@ -1167,7 +1168,7 @@ export default function CanvasPdfEditor() {
                             <>
                                 {/* Edge hover area for expand */}
                                 <div
-                                    className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-indigo-600/20 cursor-pointer transition-colors z-10"
+                                    className="absolute right-0 top-0 bottom-0 w-2 bg-transparent hover:bg-white/10 cursor-pointer transition-colors z-10"
                                     onClick={() => setShowThumbnails(true)}
                                     title="Click to expand sidebar"
                                 />
@@ -1175,7 +1176,7 @@ export default function CanvasPdfEditor() {
                                 <div className="p-2 border-b border-white/10 flex items-center justify-center flex-shrink-0">
                                     <button
                                         onClick={() => setShowThumbnails(true)}
-                                        className="p-2 hover:bg-indigo-600 rounded transition-colors text-neutral-300 hover:text-white bg-white/5 border border-white/10"
+                                        className="p-2 hover:bg-white/10 rounded transition-colors text-neutral-300 hover:text-white bg-white/5 border border-white/10"
                                         title="Expand sidebar"
                                     >
                                         <ChevronRight size={16} />
@@ -1288,6 +1289,45 @@ export default function CanvasPdfEditor() {
                         </Stage>
                     </div>
 
+                    {/* FLOATING TOOLBAR */}
+                    <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-40 bg-neutral-900/90 backdrop-blur-xl border border-white/10 rounded-full shadow-2xl p-1.5 flex items-center gap-1 transition-all duration-300">
+                        <button
+                            onClick={() => setTool('select')}
+                            className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'select' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
+                        >
+                            <MousePointer2 size={20} />
+                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Select</span>
+                        </button>
+
+                        <div className="w-px h-6 bg-white/10 mx-1"></div>
+
+                        <button
+                            onClick={() => setTool('hand')}
+                            className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'hand' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
+                        >
+                            <Hand size={20} />
+                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Pan (Space)</span>
+                        </button>
+
+                        <button
+                            onClick={() => setTool('area-select')}
+                            className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'area-select' ? 'bg-white text-black shadow-lg shadow-white/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
+                        >
+                            <Scan size={20} />
+                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Area Select</span>
+                        </button>
+
+                        <div className="w-px h-6 bg-white/10 mx-1"></div>
+
+                        <button
+                            onClick={toggleZoomMode}
+                            className={`p-2.5 rounded-full transition-all duration-200 group relative ${tool === 'zoom' ? 'bg-yellow-500 text-black shadow-lg shadow-yellow-500/25' : 'hover:bg-white/10 text-neutral-400 hover:text-white'}`}
+                        >
+                            <ZoomIn size={20} />
+                            <span className="absolute -top-10 left-1/2 -translate-x-1/2 bg-black text-white text-[10px] px-2 py-1 rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">Zoom Mode</span>
+                        </button>
+                    </div>
+
                     {/* Properties Panel Sidebar */}
                     {selectedId && patches.find(p => p.id === selectedId) && (
                         <div className="absolute right-0 top-0 bottom-0 w-80 bg-[#1a1a1a] border-l border-white/10 p-6 shadow-xl z-20 overflow-y-auto">
@@ -1335,13 +1375,26 @@ export default function CanvasPdfEditor() {
                 <AdminPanel onClose={() => setShowAdminPanel(false)} />
             )}
 
-            {/* Transaction History Modal */}
+            {/* Pricing Modal */}
+            <PricingModal
+                isOpen={showPricing}
+                onClose={() => setShowPricing(false)}
+            />
+
             {/* Transaction History Modal */}
             <TransactionHistoryModal
                 isOpen={showHistory}
                 onClose={() => setShowHistory(false)}
                 userEmail={user?.email}
             />
+            {/* Global Toast Notification */}
+            {toast && (
+                <Toast
+                    message={toast.message}
+                    type={toast.type}
+                    onClose={() => setToast(null)}
+                />
+            )}
         </div>
     );
 }
@@ -1369,13 +1422,13 @@ function PromptPopup({ onSubmit, onCancel, isGenerating, imageData }) {
                         onChange={e => setPrompt(e.target.value)}
                         onKeyDown={handleTextareaKeyDown}
                         placeholder="Describe what you want to generate..."
-                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-indigo-500 outline-none h-24 resize-none text-sm"
+                        className="w-full bg-black rounded-xl p-4 border border-white/10 mb-4 focus:border-white outline-none h-24 resize-none text-sm"
                         autoFocus
                     />
                     <div className="flex gap-4">
                         <button onClick={onCancel} className="flex-1 py-2.5 bg-white/5 rounded-xl hover:bg-white/10 text-sm font-medium">Cancel</button>
                         <button onClick={() => onSubmit(prompt)} disabled={!prompt || isGenerating}
-                            className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl flex items-center justify-center gap-2 text-sm font-bold text-white transition-colors">
+                            className="flex-1 py-2.5 bg-white hover:bg-neutral-200 rounded-xl flex items-center justify-center gap-2 text-sm font-bold text-black transition-colors">
                             {isGenerating ? <Loader2 className="animate-spin" size={16} /> : "Generate Patch"}
                         </button>
                     </div>
@@ -1504,7 +1557,7 @@ function PropertiesPanel({ patch, stageRef, onUpdate, onDelete }) {
 
             <Row label="Blend Mode">
                 <select value={patch.blendMode ?? 'normal'} onChange={e => onUpdate({ blendMode: e.target.value })}
-                    className="w-full bg-neutral-800 rounded-lg p-2.5 text-xs border border-neutral-700 text-neutral-300 outline-none focus:border-indigo-500 transition-colors">
+                    className="w-full bg-neutral-800 rounded-lg p-2.5 text-xs border border-neutral-700 text-neutral-300 outline-none focus:border-white transition-colors">
                     {['normal', 'multiply', 'screen', 'overlay', 'darken', 'difference', 'lighten'].map(m => <option key={m} value={m}>{m.toUpperCase()}</option>)}
                 </select>
             </Row>

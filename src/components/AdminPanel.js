@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { isAdmin, addCreditsToUserByEmail, getAllUsers } from '@/lib/payment';
 import { dispatchCreditsUpdated } from './CreditsDisplay';
-import { X, Plus, Users, CreditCard, Search, UserPlus, Gift } from 'lucide-react';
+import { X, Plus, Users, CreditCard, Search, UserPlus, Gift, Expand } from 'lucide-react';
 
 export default function AdminPanel({ isOpen, onClose }) {
     const { user } = useAuth();
@@ -127,7 +127,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                 {/* Header */}
                 <div className="flex items-center justify-between p-6 border-b border-white/10">
                     <div className="flex items-center gap-3">
-                        <div className="p-2 bg-indigo-500 rounded-lg">
+                        <div className="p-2 bg-white/10 rounded-lg border border-white/10">
                             <CreditCard className="w-6 h-6 text-white" />
                         </div>
                         <div>
@@ -145,7 +145,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                     <button
                         onClick={() => setActiveTab('add-credits')}
                         className={`px-6 py-3 font-medium transition-colors ${activeTab === 'add-credits'
-                            ? 'text-indigo-400 border-b-2 border-indigo-400'
+                            ? 'text-white border-b-2 border-white'
                             : 'text-neutral-400 hover:text-neutral-300'
                             }`}
                     >
@@ -157,7 +157,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                     <button
                         onClick={() => setActiveTab('manage-users')}
                         className={`px-6 py-3 font-medium transition-colors ${activeTab === 'manage-users'
-                            ? 'text-indigo-400 border-b-2 border-indigo-400'
+                            ? 'text-white border-b-2 border-white'
                             : 'text-neutral-400 hover:text-neutral-300'
                             }`}
                     >
@@ -203,7 +203,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                                         value={userEmail}
                                         onChange={(e) => setUserEmail(e.target.value)}
                                         placeholder="user@example.com"
-                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-indigo-500 outline-none"
+                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-white outline-none"
                                         required
                                     />
                                 </div>
@@ -218,7 +218,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                                         onChange={(e) => setCreditsToAdd(e.target.value)}
                                         placeholder="50"
                                         min="1"
-                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-indigo-500 outline-none"
+                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-white outline-none"
                                         required
                                     />
                                 </div>
@@ -232,14 +232,14 @@ export default function AdminPanel({ isOpen, onClose }) {
                                         value={reason}
                                         onChange={(e) => setReason(e.target.value)}
                                         placeholder="e.g., Promotional credits, Support compensation"
-                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-indigo-500 outline-none"
+                                        className="w-full p-3 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-white outline-none"
                                     />
                                 </div>
 
                                 <button
                                     type="submit"
                                     disabled={loading || !userEmail || !creditsToAdd}
-                                    className="w-full py-3 px-6 bg-indigo-600 hover:bg-indigo-500 disabled:bg-neutral-600 disabled:cursor-not-allowed rounded-lg font-medium text-white transition-colors flex items-center justify-center gap-2"
+                                    className="w-full py-3 px-6 bg-white hover:bg-neutral-200 disabled:bg-neutral-800 disabled:text-neutral-500 disabled:cursor-not-allowed rounded-lg font-bold text-black transition-colors flex items-center justify-center gap-2"
                                 >
                                     {loading ? (
                                         <>
@@ -285,7 +285,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                                         value={searchTerm}
                                         onChange={(e) => setSearchTerm(e.target.value)}
                                         placeholder="Search users by email..."
-                                        className="w-full pl-10 pr-4 py-2.5 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-indigo-500 outline-none"
+                                        className="w-full pl-10 pr-4 py-2.5 bg-black border border-white/10 rounded-lg text-white placeholder:text-neutral-500 focus:border-white outline-none"
                                     />
                                 </div>
                             </div>
@@ -293,7 +293,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                             {/* Users List */}
                             {loading ? (
                                 <div className="text-center py-8">
-                                    <div className="w-8 h-8 border-2 border-white/20 border-t-indigo-500 rounded-full animate-spin mx-auto mb-4"></div>
+                                    <div className="w-8 h-8 border-2 border-white/20 border-t-white rounded-full animate-spin mx-auto mb-4"></div>
                                     <p className="text-neutral-400">Loading users...</p>
                                 </div>
                             ) : filteredUsers.length > 0 ? (
@@ -308,7 +308,7 @@ export default function AdminPanel({ isOpen, onClose }) {
                                                     </p>
                                                 </div>
                                                 <div className="text-right">
-                                                    <p className="text-lg font-bold text-indigo-400">
+                                                    <p className="text-lg font-bold text-white">
                                                         {user.credits || 0} credits
                                                     </p>
                                                     <button

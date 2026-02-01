@@ -7,7 +7,7 @@ import { dispatchCreditsUpdated } from './CreditsDisplay';
 import {
     X, Plus, Users, CreditCard, Search, Gift, LogOut, History,
     RotateCcw, LayoutDashboard, ChevronRight, Settings, Bell,
-    MoreVertical, ArrowUpRight, ArrowDownLeft, Wallet
+    MoreVertical, ArrowUpRight, ArrowDownLeft, Wallet, Expand
 } from 'lucide-react';
 
 export default function AdminDashboard() {
@@ -202,8 +202,10 @@ export default function AdminDashboard() {
             {/* Sidebar */}
             <aside className="w-64 border-r border-white/5 bg-[#111] flex flex-col">
                 <div className="p-6 border-b border-white/5 flex items-center gap-3">
-                    <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/20">C</div>
-                    <span className="font-bold text-lg tracking-tight">Canvas<span className="text-indigo-500">Pro</span></span>
+                    <div className="flex items-center justify-center h-8 w-8 rounded-lg bg-white/5 border border-white/10 shadow-inner">
+                        <Expand className="h-5 w-5 text-white" />
+                    </div>
+                    <span className="font-bold text-lg tracking-tight text-white">Canvas Pro</span>
                 </div>
 
                 <nav className="flex-1 p-4 space-y-1">
@@ -229,7 +231,7 @@ export default function AdminDashboard() {
 
                 <div className="p-4 border-t border-white/5">
                     <div className="flex items-center gap-3 p-3 rounded-lg bg-white/5 border border-white/5 mb-3">
-                        <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-xs font-bold">
+                        <div className="w-8 h-8 rounded-full bg-neutral-800 flex items-center justify-center text-xs font-bold text-white border border-white/10">
                             {user?.email?.[0].toUpperCase()}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -278,15 +280,15 @@ export default function AdminDashboard() {
                     {activeTab === 'overview' && (
                         <>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                <StatCard icon={<Users className="text-blue-400" />} label="Total Users" value={totalUsers} />
-                                <StatCard icon={<Wallet className="text-purple-400" />} label="Global Credits" value={totalCredits} />
-                                <StatCard icon={<LayoutDashboard className="text-green-400" />} label="Active Sessions" value="-" />
+                                <StatCard icon={<Users className="text-white" />} label="Total Users" value={totalUsers} />
+                                <StatCard icon={<Wallet className="text-white" />} label="Global Credits" value={totalCredits} />
+                                <StatCard icon={<LayoutDashboard className="text-white" />} label="Active Sessions" value="-" />
                             </div>
 
                             <div className="bg-[#111] border border-white/5 rounded-2xl overflow-hidden">
                                 <div className="p-6 border-b border-white/5 flex items-center justify-between">
                                     <h2 className="font-semibold">Recent Users</h2>
-                                    <button onClick={() => setActiveTab('users')} className="text-sm text-indigo-400 hover:text-indigo-300">View All</button>
+                                    <button onClick={() => setActiveTab('users')} className="text-sm text-white hover:text-white">View All</button>
                                 </div>
                                 <Table
                                     users={users.slice(0, 5)}
@@ -349,8 +351,8 @@ export default function AdminDashboard() {
                         <div className="max-w-xl mx-auto">
                             <div className="bg-[#111] border border-white/5 rounded-2xl p-8 shadow-2xl">
                                 <div className="flex items-center gap-4 mb-8">
-                                    <div className="w-12 h-12 bg-indigo-500/10 rounded-full flex items-center justify-center">
-                                        <Gift className="text-indigo-500" size={24} />
+                                    <div className="w-12 h-12 bg-white/5 rounded-full flex items-center justify-center border border-white/10">
+                                        <Gift className="text-white" size={24} />
                                     </div>
                                     <div>
                                         <h2 className="text-xl font-bold">Distribute Credits</h2>
@@ -366,7 +368,7 @@ export default function AdminDashboard() {
                                             required
                                             value={userEmail}
                                             onChange={(e) => setUserEmail(e.target.value)}
-                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-indigo-500 outline-none transition-colors"
+                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-white outline-none transition-colors"
                                             placeholder="user@example.com"
                                         />
                                     </div>
@@ -378,7 +380,7 @@ export default function AdminDashboard() {
                                             min="1"
                                             value={creditsToAdd}
                                             onChange={(e) => setCreditsToAdd(e.target.value)}
-                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-indigo-500 outline-none transition-colors"
+                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-white outline-none transition-colors"
                                             placeholder="100"
                                         />
                                     </div>
@@ -388,14 +390,14 @@ export default function AdminDashboard() {
                                             type="text"
                                             value={reason}
                                             onChange={(e) => setReason(e.target.value)}
-                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-indigo-500 outline-none transition-colors"
+                                            className="w-full bg-black/50 border border-white/10 rounded-xl p-3 text-white focus:border-white outline-none transition-colors"
                                             placeholder="Bonus / Refund"
                                         />
                                     </div>
                                     <button
                                         type="submit"
                                         disabled={loading}
-                                        className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-medium transition-all shadow-lg shadow-indigo-500/20 disabled:opacity-50"
+                                        className="w-full py-3 bg-white hover:bg-neutral-200 text-black rounded-xl font-bold transition-all disabled:opacity-50"
                                     >
                                         {loading ? 'Processing...' : 'Add Credits'}
                                     </button>
@@ -490,7 +492,7 @@ function SidebarItem({ icon, label, active, onClick }) {
         <button
             onClick={onClick}
             className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${active
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/20'
+                ? 'bg-white/10 text-white border border-white/5'
                 : 'text-neutral-400 hover:bg-white/5 hover:text-white'
                 }`}
         >
@@ -541,7 +543,7 @@ function Table({ users, onSelectUser, onViewTx }) {
                             </div>
                         </td>
                         <td className="px-6 py-4">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-500/10 text-green-400">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-white/10 text-white border border-white/10">
                                 Active
                             </span>
                         </td>
